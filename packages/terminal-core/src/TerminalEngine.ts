@@ -164,6 +164,14 @@ const SEARCH_REFRESH_INTERVAL_MS = 250;
 // separate and each flushes on its own trailing reposition). 24ms hits that band.
 const LIVE_WRITE_IDLE_MS = 24;
 const LIVE_WRITE_MAX_MS = 64;
+// Typing echo. For ECHO_WINDOW_MS after the user's own input the idle wait drops to
+// ECHO_IDLE_MS: the full 24 ms was half of the key-to-screen time (52 ms to 32 ms
+// without it, measured 2026-11-28). A frame split into chunks stays together: codex
+// 0.172 spaces them about 1.5 ms apart and wraps them in synchronized output
+// (DEC 2026), which xterm paints only once the frame has closed. The window is wide
+// enough for an echo that takes 100-200 ms to come back on a loaded machine.
+const ECHO_IDLE_MS = 4;
+const ECHO_WINDOW_MS = 300;
 
 // ED3 resize-wipe repair: how long after OUR OWN background-reactivation
 // convergence resize a CSI-3J is treated as codex's resize-triggered wipe (vs. an
@@ -2399,7 +2407,12 @@ export class TerminalEngine {
       // Stamp the most-recent user-input time so the alt-screen heal never reset()s
       // the buffer mid-keystroke (Task 6: RESYNC_SETTLE_MS input-quiet gate).
       const _e = terminalCache.get(this.cacheKey);
-      if (_e) _e.lastInputAt = Date.now();
+      if (_e) {
+        _e.lastInputAt = Date.now();
+        // Only the user's own input has an echo to hurry; xterm's replies to the
+        // app's queries and pointer reports arrive here too.
+        if (user && !this.inPointerEvent) _e.echoInputAt = _e.lastInputAt;
+      }
       // Diagnostics (source TerminalDisplay.tsx:427-429): user input + cursor state.
       this.opts.onDiag?.(() => {
         const buf = boundTerm.buffer.active;
@@ -2651,6 +2664,10 @@ export class TerminalEngine {
         const isModifier = ['Control', 'Shift', 'Alt', 'Meta'].includes(event.key);
         if (!isModifier) {
           this.retainedSelection = '';
+          // The enhanced keyboard protocols write from this handler without going
+          // through onData, so their echo is marked here.
+          const entry = terminalCache.get(this.cacheKey);
+          if (entry) entry.echoInputAt = Date.now();
         }
       }
       // Suppress the matching keyup for a keydown a UI shortcut already claimed
@@ -3407,9 +3424,13 @@ export class TerminalEngine {
           const now = Date.now();
           if (current.liveWriteFirstAt == null) current.liveWriteFirstAt = now;
           if (current.liveWriteTimer != null) clearTimeout(current.liveWriteTimer);
+          const echoing = current.echoInputAt != null && now - current.echoInputAt < ECHO_WINDOW_MS;
           const delay = Math.max(
             0,
-            Math.min(LIVE_WRITE_IDLE_MS, LIVE_WRITE_MAX_MS - (now - current.liveWriteFirstAt)),
+            Math.min(
+              echoing ? ECHO_IDLE_MS : LIVE_WRITE_IDLE_MS,
+              LIVE_WRITE_MAX_MS - (now - current.liveWriteFirstAt),
+            ),
           );
           current.liveWriteTimer = setTimeout(() => this.flushLiveWrites(), delay);
         }
