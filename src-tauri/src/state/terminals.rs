@@ -1066,6 +1066,19 @@ impl<R: Runtime> AppState<R> {
         host_registry::frozen_client(&self.frozen_hosts, id)
     }
 
+    /// OS process ids of the PTY hosts this app is connected to, asked of the live
+    /// connections. Empty off Windows.
+    pub fn pty_host_pids(&self) -> std::collections::BTreeSet<u32> {
+        host_registry::frozen_hosts_snapshot(&self.frozen_hosts)
+            .into_iter()
+            .map(|h| h.client)
+            .chain(self.pty_host_clone())
+            .chain(self.elevated_host.client_clone())
+            .filter(|client| client.is_alive())
+            .filter_map(|client| client.server_pid())
+            .collect()
+    }
+
     /// Log and announce, once, sessions that two hosts both claim to hold.
     pub(super) fn note_duplicate_sessions(&self, session_keys: &[String]) {
         use tauri::Emitter;

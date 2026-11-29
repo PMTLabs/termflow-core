@@ -7,6 +7,7 @@ pub mod webview_power;
 #[cfg(test)]
 mod child_process_gate_census_tests;
 mod memory_trim;
+mod process_priority;
 mod webview_recovery;
 mod checked_counter;
 pub mod session_notify;
@@ -930,6 +931,8 @@ pub fn run() {
             state.history_store.prune_dir_usage(20000);
         }
         spawn_history_flush_task(state.clone());
+        // Keep typing responsive while the terminals' own programs load the CPU.
+        process_priority::spawn(state.clone());
         // Terminal Automations (plan 028 §2.1): the tap, the evaluator and the targeting tick.
         automation_engine::spawn(state.clone());
 

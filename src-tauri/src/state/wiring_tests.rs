@@ -79,6 +79,7 @@ fn every_primary_client_access_has_a_scope() {
         ("state/host_port.rs", "current_client"), // primary-only port; callers merge or route
         ("state/host_generation.rs", "serving_hosts"), // merged with frozen snapshot
         ("state/permissions.rs", "snapshot"), // non-spawning inventory merged with frozen hosts
+        ("state/terminals.rs", "pty_host_pids"), // merged: process ids of every connected host
     ]);
 }
 

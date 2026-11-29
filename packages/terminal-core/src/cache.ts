@@ -98,6 +98,9 @@ export interface TerminalCacheEntry {
   // Epoch ms of the most recent USER input (onData), so the alt-screen state heal
   // never reset()s the buffer while the user is mid-keystroke.
   lastInputAt?: number;
+  // Epoch ms of the user's latest key, typed text or paste. Output that follows
+  // shortly is its echo and is written with a shorter coalescing wait.
+  echoInputAt?: number;
   // Monotonic generation for the hydration coroutine. Lives on the ENTRY (not
   // the engine) because the entry/gate is shared per cacheKey across engine
   // instances — a remount creates a new engine, and its hydration must cancel
