@@ -342,12 +342,26 @@ const TabItem: React.FC<TabItemProps> = ({
     onClose(tab.id);
   };
 
+  // Middle-click closes the tab. Closing happens on the middle button's RELEASE over the tab it was
+  // pressed on, not on `auxclick`: the tab strip scrolls horizontally, and a middle press there starts
+  // the browser's autoscroll, which swallows the `auxclick`. The press is also cancelled so autoscroll
+  // never starts.
+  const middlePressed = useRef(false);
+  const handleMiddleDown = (e: React.MouseEvent) => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    middlePressed.current = true;
+  };
+  const handleMiddleUp = (e: React.MouseEvent) => {
+    if (e.button !== 1 || !middlePressed.current) return;
+    middlePressed.current = false;
+    e.preventDefault();
+    e.stopPropagation();
+    onClose(tab.id);
+  };
   const handleAuxClick = (e: React.MouseEvent) => {
-    if (e.button === 1) { // Middle mouse click
-      e.preventDefault();
-      e.stopPropagation();
-      onClose(tab.id);
-    }
+    // Close is handled on mouseup; just keep the default (e.g. link open/paste) from running.
+    if (e.button === 1) { e.preventDefault(); e.stopPropagation(); }
   };
 
   const handleContextMenu = (e: React.MouseEvent) => {
@@ -426,7 +440,9 @@ const TabItem: React.FC<TabItemProps> = ({
         style={{ opacity }}
         // Stop the press from reaching the title bar's Tauri drag region so
         // clicking/dragging a tab doesn't drag or maximize the window.
-        onMouseDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => { handleMiddleDown(e); e.stopPropagation(); }}
+        onMouseUp={handleMiddleUp}
+        onMouseLeave={() => { middlePressed.current = false; }}
         onPointerDown={handlePointerDown}
         onClick={() => onSelect(tab.id)}
         onAuxClick={handleAuxClick}
