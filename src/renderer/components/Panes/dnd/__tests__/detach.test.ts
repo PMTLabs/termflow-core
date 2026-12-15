@@ -24,6 +24,8 @@ jest.mock('../../../../services/TerminalService', () => ({
     stashKeyboardProtocol: jest.fn(),
     hasDeferredSshLaunch: jest.fn(() => false),
     stashCarriedSshLaunch: jest.fn(),
+    isSshLaunchHeld: jest.fn(() => false),
+    stashHeldSshLaunch: jest.fn(),
   },
 }));
 

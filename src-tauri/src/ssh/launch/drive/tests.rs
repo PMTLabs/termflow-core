@@ -68,6 +68,7 @@ struct Port {
     native_bare: bool,
     // T10: an outer recording executable in place of the native ssh path.
     ssh: Option<String>,
+    askpass: Option<PathBuf>,
     before_encode: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     host: Option<crate::pty_host_client::PtyHostClient>,
     at_emit: Option<Arc<SessionRegistry>>,
@@ -94,6 +95,7 @@ impl LaunchPort for Port {
         HelperRoot::open_app_data(&self.home).map_err(|_| Code::UnsupportedContext.into())
     }
     fn open_ssh(&self) -> Result<String, LaunchError> { self.ssh.clone().map_or_else(native_ssh, Ok) }
+    fn askpass_helper(&self) -> Option<PathBuf> { self.askpass.clone() }
     fn bare_shell(&self, bound: &BoundSshShell) -> bool {
         let (bare, last) = {
             let mut checks = self.bare_checks.lock();
@@ -142,7 +144,7 @@ fn connection(id: &str, host: &str, user: &str, jump: Option<&str>) -> Connectio
     Connection {
         id: id.into(), folder_id: None, name: id.into(), host: host.into(), port: 22,
         user: user.into(), auth: Auth::Password, identity_file: None, jump_connection_id: jump.map(str::to_owned),
-        extra_options: vec![], bookmarked: false, order: 0, last_used_at: None, secret: None,
+        extra_options: vec![], bookmarked: false, auto_connect: false, order: 0, last_used_at: None, secret: None,
     }
 }
 fn pane(pi: PaneIdentity) -> Value { json!({"pi": pi, "paneId": "pn-launch", "leaf": LEAF, "restore": false}) }
@@ -166,6 +168,10 @@ impl Fixture {
     }
 
     fn unplaced(server: Server, streams: Arc<dyn StreamFactory>) -> Self {
+        Self::unplaced_with_agent(server, streams, Arc::new(NativeAgent))
+    }
+
+    fn unplaced_with_agent(server: Server, streams: Arc<dyn StreamFactory>, agents: Arc<dyn crate::ssh::session::AgentFactory>) -> Self {
         let home = std::env::temp_dir().join(format!("tf-launch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&home).unwrap();
         // macOS temp paths can start at a symlink (e.g. /var -> /private/var).
@@ -182,14 +188,14 @@ impl Fixture {
         let adapter = Arc::new(StoreAdapter::new(store.clone(), home.clone(), Arc::new(|_| {})));
         let session_events = Arc::new(Capture::default());
         let sessions = Arc::new(SessionRegistry::new(Dependencies {
-            targets: adapter.clone(), streams, agents: Arc::new(NativeAgent), secrets: adapter,
+            targets: adapter.clone(), streams, agents, secrets: adapter,
             events: session_events.clone(), known_hosts: KnownHosts { path: trust_path.clone() }, home: home.clone(),
         }));
         let record = Arc::new(Recorded::default());
         let writer: LocalWriter = Arc::new(std::sync::Mutex::new(Box::new(Recorder(record.clone()))));
         let port = Arc::new(Port {
             keys: HostKeys::default(), home, writer, record, events: Mutex::default(),
-            bare: AtomicBool::new(true), bare_checks: Mutex::default(), second_check: Mutex::default(), native_bare: false, ssh: None, before_encode: Mutex::default(),
+            bare: AtomicBool::new(true), bare_checks: Mutex::default(), second_check: Mutex::default(), native_bare: false, ssh: None, askpass: None, before_encode: Mutex::default(),
             host: None, at_emit: Some(sessions.clone()), ingressed: Mutex::default(), child_samples: Mutex::default(),
         });
         let owner = Self::page(&port.keys, SOURCE);
@@ -295,7 +301,82 @@ impl Fixture {
     fn secret(&self, view: &SessionView, pass: &str, remember: bool) -> Result<(), SessionError> {
         self.sessions.submit_secret(LEAF, false, Some(view.generation), view.prompt_id.as_deref(), pass.into(), remember)
     }
+    async fn auth_complete(&self) {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let done = self.sessions.with_launch_authority(LEAF, |view, _, _, _, console| {
+                    view.gate == Gate::Verified && !console.waiting
+                });
+                if done == Some(true) { break; }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }).await.expect("app authentication deadline");
+    }
+    async fn authenticate_password(&self) {
+        let prompt = self.phase(SessionState::NeedsSecret).await;
+        self.secret(&prompt, &self.server.password, false).unwrap();
+        self.auth_complete().await;
+    }
     async fn shutdown(&self) { self.sessions.shutdown().await; }
+}
+
+#[tokio::test]
+async fn password_wait_does_not_spend_ready_timeout_and_cancel_or_rejection_falls_back() {
+    for cancel in [false, true] {
+        let f = Fixture::direct();
+        f.seed(&pin("target.test", &f.server));
+        let attempt = f.open();
+        f.register(&attempt);
+        let mut prompt = f.phase(SessionState::NeedsSecret).await;
+        let now = Instant::now();
+        assert!(f.driver(&attempt).tick(now));
+        assert!(f.driver(&attempt).tick(now + READY_TIMEOUT * 2));
+        f.ready(1);
+        assert!(f.tick(&attempt));
+        f.zero();
+        if cancel {
+            assert_eq!(f.access(&attempt, Operation::SkipSecret("stale")), Err(Code::StaleAttempt.into()));
+            let snapshot = f.access(&attempt, Operation::SkipSecret(prompt.prompt_id.as_deref().unwrap())).unwrap();
+            assert_eq!(snapshot.attempt.attempt_receipt.gate, Gate::AuthFallback);
+            assert_eq!(f.secret(&prompt, &f.server.password, true), Err(SessionError::StaleAttempt));
+        } else {
+            for i in 0..3 {
+                f.secret(&prompt, "rejected-by-server", false).unwrap();
+                if i < 2 { prompt = f.phase(SessionState::NeedsSecret).await; }
+            }
+            f.gate(Gate::AuthFallback).await;
+        }
+        assert!(!f.tick(&attempt));
+        f.typed_bytes();
+        assert!(f.launches.0.lock()[LEAF].payload.as_ref().unwrap().askpass.is_none());
+        f.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn agent_can_launch_while_app_agent_connection_is_pending() {
+    use crate::ssh::session::{AgentFactory, DynamicAgent};
+    struct HeldAgent(tokio::sync::Notify);
+    impl AgentFactory for HeldAgent {
+        fn connect(&self) -> BoxFuture<'_, Result<DynamicAgent, SessionError>> {
+            self.0.notify_one();
+            Box::pin(std::future::pending())
+        }
+    }
+    let agent = Arc::new(HeldAgent(tokio::sync::Notify::new()));
+    let server = Server::new(1, "alice");
+    let f = Fixture::unplaced_with_agent(server.clone(), Arc::new(MemoryStreams(server)), agent.clone());
+    f.store.transact(|data| { data.connections[0].auth = Auth::Agent; Ok(()) }, |_| {}).unwrap();
+    f.place();
+    f.seed(&pin("target.test", &f.server));
+    let a = f.open();
+    f.register(&a);
+    f.ready(1);
+    SyncHold::wait(&agent.0).await;
+    assert!(!f.tick(&a));
+    f.typed_bytes();
+    assert!(f.launches.0.lock()[LEAF].payload.as_ref().unwrap().askpass.is_none());
+    f.shutdown().await;
 }
 
 #[tokio::test]
@@ -322,9 +403,16 @@ async fn pending_gate_and_needs_hostkey_emit_zero_terminal_bytes() {
         }
         assert!(f.tick(&attempt));
         assert_eq!(f.access(&attempt, Operation::Query).unwrap().stage, LaunchStage::WaitingTrust);
+        // Skipping a credential must never skip host verification.
+        assert_eq!(f.access(&attempt, Operation::SkipSecret(prompt.prompt_id.as_deref().unwrap())), Err(Code::StaleAttempt.into()));
+        assert_eq!(f.sessions.state(LEAF, false).unwrap().gate, Gate::Blocked);
+        assert!(f.tick(&attempt));
         f.zero();
         f.trust(&prompt, true).unwrap();
         f.phase(SessionState::NeedsSecret).await;
+        assert!(f.tick(&attempt));
+        f.zero();
+        f.authenticate_password().await;
         assert!(!f.tick(&attempt));
         assert_eq!(*f.port.record.bytes.lock(), f.typed_bytes());
         f.shutdown().await;
@@ -351,7 +439,11 @@ async fn jump_password_prompt_keeps_zero_bytes_until_target_verified() {
     assert!(f.tick(&a));
     f.zero();
     f.trust(&target, true).unwrap();
-    f.phase(SessionState::NeedsSecret).await;
+    let target = f.phase(SessionState::NeedsSecret).await;
+    assert!(f.tick(&a));
+    f.zero();
+    f.secret(&target, "password-destination", false).unwrap();
+    f.auth_complete().await;
     assert!(!f.tick(&a));
     assert!(!f.tick(&a));
     assert_eq!(*f.port.record.bytes.lock(), f.typed_bytes());
@@ -409,7 +501,7 @@ async fn trust_fsync_precedes_terminal_submit() {
     f.zero();
     hold.release();
     SyncHold::wait(&hold.synced).await;
-    f.gate(Gate::Verified).await;
+    f.authenticate_password().await;
     assert!(!f.tick(&a));
     assert_eq!(*f.port.record.bytes.lock(), f.typed_bytes());
     f.shutdown().await;
@@ -463,10 +555,14 @@ async fn blocked_cancel_changed_key_type_certificate_revoked_and_policy_error_ne
     dual.register(&a);
     dual.ready(1);
     assert_eq!(dual.phase(SessionState::NeedsSecret).await.gate, Gate::Verified);
+    dual.authenticate_password().await;
     assert!(!dual.tick(&a));
     assert_eq!(*dual.port.record.bytes.lock(), dual.typed_bytes());
     dual.shutdown().await;
 
+    // This control now authenticates before launch, so isolate the counters
+    // of the certificate-only peer that must never authenticate.
+    server.counters = Arc::default();
     let advertised = Arc::new(AtomicBool::new(false));
     let streams = Arc::new(certificate_only::CertificateOnly { server: server.clone(), advertised: advertised.clone() });
     let only = Fixture::with_streams(server, streams);
@@ -498,6 +594,7 @@ async fn verified_and_typed_network_error_require_ready_and_current_receipt() {
         f.register(&a);
         let view = f.gate(gate).await;
         assert_eq!(view.known_hosts_paths.unwrap().target, f.trust_path.to_str().unwrap());
+        if !unreachable { f.authenticate_password().await; }
         assert!(f.tick(&a));
         assert_eq!(f.access(&a, Operation::Query).unwrap().stage, LaunchStage::WaitingReady);
         f.ready(1);
@@ -534,7 +631,7 @@ async fn retry_unsubmitted(path: &str) {
             None
         }
         "timeout" | "late timeout" => {
-            f.gate(Gate::Verified).await;
+            f.authenticate_password().await;
             f.port.bare.store(false, Ordering::SeqCst);
             let start = Instant::now();
             assert!(f.driver(&a).tick(start));
@@ -571,9 +668,9 @@ async fn retry_unsubmitted(path: &str) {
     };
     let next = next.unwrap_or_else(|| f.reference(&reconnect_core(f.keys(), &f.sessions, LEAF).unwrap()));
     f.register(&next);
-    f.gate(Gate::Verified).await;
+    f.authenticate_password().await;
     f.zero();
-    assert!(!f.tick(&next), "{path}: retry must type without a second prompt");
+    assert!(!f.tick(&next), "{path}: retry must type without a second shell-ready prompt");
     assert_eq!(*f.port.record.bytes.lock(), f.typed_bytes());
     assert_eq!(*f.port.record.calls.lock(), 1);
     f.shutdown().await;
@@ -619,7 +716,7 @@ async fn retry_after_submission(path: &str) {
     let a = f.open();
     f.register(&a);
     f.ready(1);
-    f.gate(Gate::Verified).await;
+    f.authenticate_password().await;
     assert!(!f.tick(&a));
     if path == "cancel" {
         // Even a prompt observed between submission and cancellation is discarded.
@@ -646,7 +743,7 @@ async fn retry_after_submission(path: &str) {
     assert!(!bytes.is_empty());
     let next = f.reference(&reconnect_core(f.keys(), &f.sessions, LEAF).unwrap());
     f.register(&next);
-    f.gate(Gate::Verified).await;
+    f.authenticate_password().await;
     assert!(f.tick(&next), "{path}: must wait for a fresh prompt after submission");
     assert_eq!(*f.port.record.bytes.lock(), bytes);
     assert_eq!(*f.port.record.calls.lock(), calls);
@@ -666,7 +763,7 @@ async fn startup_question_that_never_reaches_a_prompt_times_out_and_a_late_promp
     f.seed(&pin("target.test", &f.server));
     let a = f.open();
     f.register(&a);
-    f.gate(Gate::Verified).await;
+    f.authenticate_password().await;
     let start = Instant::now();
     let driver = f.driver(&a);
     assert!(driver.tick(start));
@@ -689,7 +786,7 @@ async fn dead_pinned_shell_times_out_without_typing() {
     let a = f.open();
     f.register(&a);
     f.ready(1);
-    f.gate(Gate::Verified).await;
+    f.authenticate_password().await;
     let bound = f.keys().ssh_shell_identity(PROCESS).unwrap();
     let (live, _) = bound.effective_identity().unwrap();
     bound.pin_leaf_for_test(ProcessIdentity { pid: live.pid, start_time: live.start_time + 1 });
@@ -712,7 +809,7 @@ async fn busy_prompt_before_admission_waits_then_types_once() {
     let a = f.open();
     f.register(&a);
     f.ready(1);
-    f.gate(Gate::Verified).await;
+    f.authenticate_password().await;
     f.port.bare_checks.lock().extend([true, false]);
     let waiting = f.tick(&a);
     let view = f.access(&a, Operation::Query).unwrap();
@@ -732,7 +829,7 @@ async fn busy_prompt_before_admission_times_out_without_typing() {
     let a = f.open();
     f.register(&a);
     f.ready(1);
-    f.gate(Gate::Verified).await;
+    f.authenticate_password().await;
     f.port.bare_checks.lock().push_back(true);
     f.port.bare.store(false, Ordering::SeqCst);
     let driver = f.driver(&a);
@@ -769,7 +866,7 @@ async fn second_qualify_fixture() -> (Fixture, LaunchAttemptRef) {
     let a = f.open();
     f.register(&a);
     f.ready(1);
-    f.gate(Gate::Verified).await;
+    f.authenticate_password().await;
     (f, a)
 }
 
@@ -871,7 +968,7 @@ async fn git_launcher_without_child_times_out_without_typing() {
     let a = f.open();
     f.register(&a);
     f.ready(1);
-    f.gate(Gate::Verified).await;
+    f.authenticate_password().await;
     f.port.bare.store(bare_shell::launcher_without_child_is_bare(), Ordering::SeqCst);
     let driver = f.driver(&a);
     let start = Instant::now();
@@ -893,7 +990,7 @@ async fn stale_ready_or_connection_edit_requires_new_verification() {
         let a = f.open();
         f.register(&a);
         f.ready(1);
-        f.phase(SessionState::NeedsSecret).await;
+        f.authenticate_password().await;
         let (port, store) = (f.port.clone(), f.store.clone());
         *f.port.before_encode.lock() = Some(Box::new(move || {
             if edit {
@@ -912,7 +1009,7 @@ async fn stale_ready_or_connection_edit_requires_new_verification() {
         let next = f.reference(&reconnect_core(f.keys(), &f.sessions, LEAF).unwrap());
         f.register(&next);
         f.ready(2);
-        f.phase(SessionState::NeedsSecret).await;
+        f.authenticate_password().await;
         assert!(!f.tick(&next));
         assert_eq!(*f.port.record.bytes.lock(), f.typed_bytes());
         f.shutdown().await;
@@ -926,7 +1023,7 @@ async fn reprompt_before_first_child_sample_is_not_a_return() {
     let a = f.open();
     f.register(&a);
     f.ready(1);
-    f.phase(SessionState::NeedsSecret).await;
+    f.authenticate_password().await;
     assert!(!f.tick(&a));
     assert_eq!(f.access(&a, Operation::Query).unwrap().stage, LaunchStage::Typed);
     assert_eq!(*f.port.record.calls.lock(), 1);
@@ -951,7 +1048,7 @@ async fn local_partial_write_is_not_retried_or_reported_typed() {
     let a = f.open();
     f.register(&a);
     f.ready(1);
-    f.phase(SessionState::NeedsSecret).await;
+    f.authenticate_password().await;
     assert!(!f.tick(&a));
     let error = f.register(&a);
     assert_eq!((error.stage, error.error.unwrap().code), (LaunchStage::Error, Code::WriteFailed));
@@ -1010,13 +1107,15 @@ async fn reconnect_retypes_once_and_reopens_channel_same_terminal_id() {
         assert!(f.tick(&attempt));
         assert_eq!(*f.port.record.bytes.lock(), bytes);
         f.ready(generation_index);
+        assert!(f.tick(&attempt));
+        f.secret(&prompt, &f.server.password, false).unwrap();
+        f.auth_complete().await;
         assert!(!f.tick(&attempt));
         bytes.extend(f.typed_bytes());
         assert!(!f.tick(&attempt));
         assert_eq!(*f.port.record.bytes.lock(), bytes);
         let snapshot = f.register(&attempt);
         assert_eq!(snapshot.terminal_id, LEAF);
-        f.secret(&prompt, &f.server.password, false).unwrap();
         // T5 is not in this slice: provide the separate running signal only to
         // prove the re-opened 067 channel belongs to the fresh generation.
         f.sessions.on_launch_lifecycle(LEAF, attempt.session_generation, snapshot.launch_seq + 1, LaunchState::Running, Some(PROCESS.into())).unwrap();
@@ -1058,6 +1157,7 @@ async fn jump_to_target_prompt_keeps_current_prompt_id() {
     assert_ne!(jump_secret.prompt_id, target_secret.prompt_id);
     assert_eq!(f.secret(&jump_secret, "password-destination", false), Err(SessionError::StaleAttempt));
     f.secret(&target_secret, "password-destination", false).unwrap();
+    f.auth_complete().await;
     assert!(!f.tick(&a));
     assert_eq!(*f.port.record.bytes.lock(), f.typed_bytes());
     f.shutdown().await;
@@ -1074,6 +1174,7 @@ async fn remembered_secret_never_appears_in_terminal_write_event_or_tag() {
     f.register(&a);
     let prompt = f.phase(SessionState::NeedsSecret).await;
     f.secret(&prompt, secret, true).unwrap();
+    f.auth_complete().await;
     f.ready(1);
     assert!(!f.tick(&a));
     let snapshot = f.register(&a);
@@ -1083,7 +1184,7 @@ async fn remembered_secret_never_appears_in_terminal_write_event_or_tag() {
     assert_ne!(saved, secret);
     let b = f.reference(&reconnect_core(f.keys(), &f.sessions, LEAF).unwrap());
     f.register(&b);
-    f.gate(Gate::Verified).await;
+    f.auth_complete().await;
     f.ready(2);
     assert!(!f.tick(&b));
     let next = f.register(&b);
@@ -1114,6 +1215,7 @@ async fn exact_session_owner_map_matches_mounted_tagged_panes_after_move() {
     assert_eq!(f.sessions.owner_map(), [(LEAF.into(), (CONNECTION.into(), SessionState::NeedsSecret))].into());
     assert_eq!(f.keys().mounted_launch_owner(LEAF, PROCESS), owner_receipt.map(|cg| (target, cg)));
     assert_eq!(f.access(&a, Operation::Cancel), Err(Code::StaleAttempt.into()));
+    f.authenticate_password().await;
     f.ready(1);
     assert!(!f.tick(&a));
     let moved = LaunchAttemptRef { owner_incarnation: target, ..a };
@@ -1138,6 +1240,7 @@ fn start_launch_worker_from_std_thread_without_runtime() {
         f.launches.start(f.port.clone(), f.sessions.clone(), f.store.clone(), f.port.home.clone(), &snapshot);
         f.launches.start(f.port.clone(), f.sessions.clone(), f.store.clone(), f.port.home.clone(), &snapshot);
         tauri::async_runtime::block_on(async {
+            f.authenticate_password().await;
             tokio::time::timeout(Duration::from_secs(8), async {
                 while f.port.events.lock().is_empty() { tokio::time::sleep(Duration::from_millis(2)).await; }
             }).await.unwrap();

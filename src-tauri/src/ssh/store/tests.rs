@@ -47,7 +47,7 @@ fn connection(id: &str) -> Connection {
         identity_file: Some("C:\\k ey".into()),
         jump_connection_id: None,
         extra_options: vec![("ServerAliveInterval".into(), "30".into())],
-        bookmarked: true,
+        bookmarked: true, auto_connect: false,
         order: 0,
         last_used_at: Some("2026-11-13T00:00:00Z".into()),
         secret: Some("v1:encrypted".into()),
@@ -113,6 +113,31 @@ fn round_trips_every_field() {
         serde_json::from_slice::<Persisted>(&std::fs::read(temp.path()).unwrap()).unwrap(),
         expected
     );
+}
+#[test]
+fn auto_connect_defaults_off_for_older_stores_and_round_trips_without_retyping_the_launch() {
+    let temp = Temp::new();
+    let before = fixture();
+    let bytes = serde_json::to_vec(&before).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("autoConnect"));
+    temp.put(&bytes);
+    let store = temp.store();
+    assert!(!store.get().unwrap().view.connections[0].auto_connect);
+    let reply = store
+        .transact(
+            |s| {
+                s.connections[0].auto_connect = true;
+                Ok(())
+            },
+            |_| {},
+        )
+        .unwrap();
+    assert!(reply.view.connections[0].auto_connect);
+    assert_eq!(serde_json::to_value(&reply.view.connections[0]).unwrap()["autoConnect"], true);
+    let saved: Persisted = serde_json::from_slice(&std::fs::read(temp.path()).unwrap()).unwrap();
+    assert!(saved.connections[0].auto_connect);
+    // Not part of the launch definition: toggling it must not invalidate a running launch.
+    assert_eq!(launch_definitions(&before), launch_definitions(&saved));
 }
 #[test]
 fn missing_file_is_empty_read_creates_lock_and_first_write_creates_store() {

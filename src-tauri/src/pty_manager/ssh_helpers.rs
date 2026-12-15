@@ -1,6 +1,7 @@
 //! Private, immutable SSH hook/payload storage. No TMP/TEMP lookup and no shell invocation.
 //!
-//! Callers supply generated code with fixed absolute executable paths, never credentials.
+//! Callers supply generated code with fixed absolute executable paths and may
+//! include short-lived local askpass capabilities, never credential answers.
 //! Hooks belong to the shell process, not a launch attempt. Payload use must be leased BEFORE
 //! handing its path to a shell, and the lease retained until execution is known to be quiescent.
 //! A persistent in-flight marker makes crash cleanup conservative: an uncertain execution leaks

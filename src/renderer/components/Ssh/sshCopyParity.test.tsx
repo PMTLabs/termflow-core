@@ -31,7 +31,7 @@ async function renderCases(): Promise<Record<string, string>> {
     act(() => root.unmount()); root = createRoot(host);
   };
   const prompt = (name: string, view: SshSessionView) => {
-    act(() => root.render(<SshSecretPrompt view={view} onSubmit={async () => {}} onCancel={() => {}} />));
+    act(() => root.render(<SshSecretPrompt view={{ ...view, probeId: undefined, terminalId: 'tm-a' }} onSubmit={async () => {}} onCancel={() => {}} />));
     out[`pane prompt ${name}`] = host.textContent!;
     act(() => root.unmount()); root = createRoot(host);
   };

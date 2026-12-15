@@ -28,11 +28,11 @@ export function SshSecretPrompt({ view, onSubmit, onCancel }: SecretPromptProps)
       <div className="ssh-prompt-body">
         <h3>{view.secretKind === 'passphrase' ? 'Unlock SSH key' : 'SSH password'}</h3>
         <p>{target ? `${target.hop === 'jump' ? 'Jump host' : 'Target'}: ${target.user}@${target.host}:${target.port}` : 'SSH authentication'}</p>
-        <p>{view.secretKind === 'passphrase' ? 'The app unlocks the key for its own connection. ssh in the terminal will ask for the passphrase again; the app never types it there.' : 'The app channel signs in separately. This credential is never typed into the terminal.'}</p>
+        <p>{view.probeId ? 'Only the test connection uses this credential.' : 'TermFlow can use this credential to sign in to both the sidebar and the terminal. Cancel to sign in from the terminal instead.'}</p>
         {warning && <p role="status">{reason}</p>}
         {fieldError && <p id={errorId} role="alert" className="ssh-prompt-error">{fieldError}</p>}
         <label>{view.secretKind === 'passphrase' ? 'Passphrase' : 'Password'}<input type="password" autoComplete="off" aria-invalid={fieldError ? true : undefined} aria-describedby={fieldError ? errorId : undefined} value={secret} readOnly={pending} onChange={e => setSecret(e.target.value)} /></label>
-        <label className="ssh-prompt-check"><input type="checkbox" className="setting-checkbox" checked={remember} aria-disabled={pending} onChange={e => { if (!pending) setRemember(e.target.checked); }} />Remember for the app channel</label>
+        <label className="ssh-prompt-check"><input type="checkbox" className="setting-checkbox" checked={remember} aria-disabled={pending} onChange={e => { if (!pending) setRemember(e.target.checked); }} />Remember this credential</label>
       </div>
       <div className="ssh-test-actions">
         <button type="button" className="au-btn" onClick={onCancel}>Cancel</button>

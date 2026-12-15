@@ -15,7 +15,9 @@ export function createSshBridge(invoke: Invoke, listen: Listen): SshBridgeApi & 
     previewConnection: input => invoke('ssh_connection_preview', input),
     markUsed: id => invoke('ssh_connection_mark_used', { id }),
     launchTerminal: (terminalId, connectionId, attempt) => invoke('ssh_terminal_launch', { terminalId, connectionId, attempt }),
-    cancelTerminalLaunch: (terminalId, attempt) => invoke('ssh_terminal_cancel_launch', { terminalId, attempt }),
+    cancelTerminalLaunch: (terminalId, attempt, secretPromptId) => invoke('ssh_terminal_cancel_launch', {
+      terminalId, attempt, ...(secretPromptId ? { secretPromptId } : {}),
+    }),
     terminalLaunchState: (terminalId, attempt) => invoke('ssh_terminal_launch_state', { terminalId, attempt }),
     onChanged: listener => listen<SshReply>('ssh-store:changed', event => listener(event.payload)),
     fsList: input => invoke('ssh_fs_list', { ...input }),

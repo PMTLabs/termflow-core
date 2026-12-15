@@ -59,7 +59,7 @@ fn ssh_mutation_logs_are_success_only_and_contain_only_kind_and_ids() {
             identity_file: None,
             jump_connection_id: None,
             extra_options: vec![],
-            bookmarked: false,
+            bookmarked: false, auto_connect: false,
         },
     )
     .unwrap()

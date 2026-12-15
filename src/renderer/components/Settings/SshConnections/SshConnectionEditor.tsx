@@ -6,7 +6,8 @@ import { ConfirmDialog } from '../../UI/ConfirmDialog';
 import { writeClipboardText } from '../../../utils/clipboard';
 import { SshTestConnectionDialog } from '../../Ssh/SshTestConnectionDialog';
 import { isAllowedSshOption, refreshReadOnly, sshErrorMessage, sshFieldMessage } from './sshErrors';
-function inputOf(c: SshConnection): SshConnectionInput { return { id:c.id, folderId:c.folderId, name:c.name, host:c.host, port:c.port, user:c.user, auth:c.auth, identityFile:c.identityFile, jumpConnectionId:c.jumpConnectionId, extraOptions:c.extraOptions, bookmarked:c.bookmarked }; }
+import { controls, validateSshTarget } from './sshConnectionValidation';
+function inputOf(c: SshConnection): SshConnectionInput { return { id:c.id, folderId:c.folderId, name:c.name, host:c.host, port:c.port, user:c.user, auth:c.auth, identityFile:c.identityFile, jumpConnectionId:c.jumpConnectionId, extraOptions:c.extraOptions, bookmarked:c.bookmarked, autoConnect:c.autoConnect || undefined }; }
 // Quote a Key=Value token only when parseArgs needs it to stay one token (whitespace, quotes or empty);
 // plain tokens stay unquoted so the field reads like what the user typed.
 const quoteArg = (token:string) => {
@@ -17,13 +18,6 @@ const quoteArg = (token:string) => {
   return `"${head.replace(/"/g, '\\"')}"${trailing}`;
 };
 export const optionsText = (input:Pick<SshConnectionInput,'extraOptions'>) => input.extraOptions.map(([k,v]) => quoteArg(`${k}=${v}`)).join(' ');
-const controls = /[\u0000-\u001f\u007f-\u009f]/;
-const spaceOrControl = /[\s\u0000-\u001f\u007f-\u009f]/;
-const validHost = (host:string) => {
-  if (/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(host)) return true;
-  if (!host.includes(':') || !/^(?:\[[0-9a-f:.]+\]|[0-9a-f:.]+)$/i.test(host)) return false;
-  try { return !!new URL('http://' + (host.startsWith('[') ? host : `[${host}]`)).hostname; } catch { return false; }
-};
 function parseOptions(options:string): { pairs:[string,string][]; code?:string; key?:string } {
   const pairs:[string,string][] = [];
   if (/[\r\n\u2028\u2029]/.test(options)) return { pairs, code:'one-line' };
@@ -177,12 +171,9 @@ export function SshConnectionEditor({ connectionId, initialFolder, view, api, on
     if (busy) return false;
     const errors:Record<string,string> = {};
     const check = (field:string, code?:string, key?:string) => { if (code) errors[field] = sshFieldMessage(field,code,key); };
-    const name = draft.name.trim(), host = draft.host, user = draft.user, identity = draft.identityFile ?? '';
+    const name = draft.name.trim();
     check('name', !name || [...name].length > 80 ? 'length' : controls.test(name) ? 'invalid' : undefined);
-    check('host', !host ? 'required' : host.startsWith('-') ? 'leading-dash' : spaceOrControl.test(host) || !validHost(host) ? 'invalid' : [...host.replace(/^\[|\]$/g,'')].length > 255 ? 'length' : undefined);
-    check('port', !Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535 ? 'range' : undefined);
-    check('user', [...user].length > 128 ? 'length' : user.startsWith('-') ? 'leading-dash' : spaceOrControl.test(user) || user.includes('@') ? 'invalid' : undefined);
-    if (draft.auth === 'keyFile') check('identityFile', !identity.trim() ? 'required' : [...identity].length > 4096 ? 'length' : controls.test(identity) ? 'invalid' : undefined);
+    Object.assign(errors, validateSshTarget(draft));
     if (draft.jumpConnectionId) {
       const jump = view.connections.find(c => c.id === draft.jumpConnectionId);
       check('jumpConnectionId', draft.jumpConnectionId === connectionId ? 'self' : !jump ? 'not-found' : jump.jumpConnectionId ? 'nested' : undefined);
@@ -220,6 +211,8 @@ export function SshConnectionEditor({ connectionId, initialFolder, view, api, on
   const errorProps = (name:string) => { const message = fieldMessage(name); return { 'aria-invalid':!!message, 'aria-describedby':message ? `${errorPrefix}-${name}` : undefined }; };
   const fieldError = (name:string) => { const message = fieldMessage(name); return message && <span id={`${errorPrefix}-${name}`} role="alert" className="ssh-field-error">{message}</span>; };
   const identityId = useId();
+  const autoConnectHelp = useId();
+  const changeAutoConnect = (event:React.ChangeEvent<HTMLInputElement>) => setDraft({ ...draft, autoConnect:event.target.checked || undefined });
   const field = (name: 'name' | 'host' | 'user', label:string, extra = '') => <div className={`ssh-editor-field ${extra}`.trim()}><label>{label}<input className="setting-input" ref={name === 'name' ? nameInput : undefined} name={name} value={draft[name] ?? ''} title={draft[name] || undefined} onChange={event => { clearField(name); setDraft({ ...draft, [name]:event.target.value }); }} {...errorProps(name)} /></label>{fieldError(name)}</div>;
   const inlineFields = ['name','host','port','user','extraOptions','jumpConnectionId','folderId', ...(draft.auth === 'keyFile' ? ['identityFile'] : [])];
   const invalidOptions = !!parsed.code || !!fieldErrors.extraOptions;
@@ -252,9 +245,14 @@ export function SshConnectionEditor({ connectionId, initialFolder, view, api, on
           <div role="group" aria-label="Authentication" className="au-seg ssh-auth">{(['keyFile','agent','password'] as const).map(auth => <button type="button" key={auth} className={draft.auth === auth ? 'on' : undefined} aria-pressed={draft.auth === auth} onClick={() => { clearField('identityFile'); setDraft({ ...draft, auth, identityFile:auth === 'keyFile' ? draft.identityFile ?? '' : null }); }}>{auth === 'keyFile' ? 'Key file' : auth === 'agent' ? 'SSH agent' : 'Ask for password'}</button>)}</div></div>
         {draft.auth === 'keyFile' && <div className="ssh-editor-field ssh-span-all"><label htmlFor={identityId}>Identity file</label>
           <div className="ssh-inline-row"><input id={identityId} className="setting-input" name="identityFile" value={draft.identityFile ?? ''} title={draft.identityFile || undefined} onChange={event => { clearField('identityFile'); setDraft({ ...draft, identityFile:event.target.value }); }} {...errorProps('identityFile')} /><button type="button" className="au-btn ssh-browse" onClick={browse}>Browse…</button></div>{fieldError('identityFile')}</div>}
-        {showSavedCredential && <div className="ssh-span-all"><small id={credentialDescription}>Saved credential for the app channel</small>{' '}<button type="button" ref={forgetButton} className="au-btn sm" aria-describedby={credentialDescription} disabled={readOnly || busy} onClick={() => setConfirmForget(true)}>Forget</button></div>}
+        {showSavedCredential && <div className="ssh-span-all"><small id={credentialDescription}>Saved SSH credential</small>{' '}<button type="button" ref={forgetButton} className="au-btn sm" aria-describedby={credentialDescription} disabled={readOnly || busy} onClick={() => setConfirmForget(true)}>Forget</button></div>}
         <div className="ssh-editor-field ssh-span-2"><label>Jump host<select className="setting-input" name="jumpConnectionId" value={draft.jumpConnectionId ?? ''} {...errorProps('jumpConnectionId')} onChange={event => { clearField('jumpConnectionId'); setDraft({ ...draft, jumpConnectionId:event.target.value || null }); }}><option value="">None</option>{draft.jumpConnectionId && !jumpChoices.some(c => c.id === draft.jumpConnectionId) && <option value={draft.jumpConnectionId} disabled>(unavailable: {draft.jumpConnectionId})</option>}{jumpChoices.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>{fieldError('jumpConnectionId')}</div>
         <div className="ssh-editor-field ssh-span-2"><label>Extra options<input className="setting-input" name="extraOptions" value={options} title={options || undefined} {...errorProps('extraOptions')} onChange={event => { clearField('extraOptions'); setOptions(event.target.value); }} onPaste={event => { if (/[\r\n\u2028\u2029]/.test(event.clipboardData.getData('text'))) { event.preventDefault(); setFieldErrors(errors => ({ ...errors, extraOptions:sshFieldMessage('extraOptions','one-line') })); } }} /><small>Applies to the terminal ssh only</small></label>{fieldError('extraOptions')}</div>
+        <div className="ssh-auto-connect ssh-span-all">
+          <label className="ssh-check"><input name="autoConnect" type="checkbox" className="setting-checkbox" checked={!!draft.autoConnect} aria-describedby={autoConnectHelp} onChange={changeAutoConnect} />Connect automatically when TermFlow starts</label>
+          <span className="ssh-hint" tabIndex={0} role="img" aria-label="About automatic connect" aria-describedby={autoConnectHelp}>i</span>
+          <span className="ssh-hint-text" role="tooltip" id={autoConnectHelp}>Applies to tabs restored from your last session. Each one connects when you first open it. When off, the tab waits for you to click Connect.</span>
+        </div>
         <div className={invalidOptions ? 'ssh-argv invalid ssh-span-all' : 'ssh-argv ssh-span-all'} role="group" aria-label="Command preview">
           {/* Collapsed by default; problems below stay visible either way so a closed panel never hides an error. */}
           <button type="button" className="au-btn sm ssh-argv-toggle" aria-expanded={showCommand} aria-controls={commandId} onClick={toggleCommand}><span aria-hidden="true">{showCommand ? '▾' : '▸'}</span> Command preview</button>

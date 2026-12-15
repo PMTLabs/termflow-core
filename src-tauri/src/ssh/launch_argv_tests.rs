@@ -191,7 +191,7 @@ mod openssh {
             id: None, folder_id: None, name: "Bastion".into(), host: "bastion.test".into(),
             port: 2221, user: "relay".into(), auth: Auth::KeyFile,
             identity_file: Some("~/relay key".into()), jump_connection_id: None,
-            extra_options: vec![], bookmarked: false,
+            extra_options: vec![], bookmarked: false, auto_connect: false,
         };
         let mut destination = ConnectionInput {
             name: "Destination".into(), host: "destination.test".into(), port: 2207,

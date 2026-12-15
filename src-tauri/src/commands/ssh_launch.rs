@@ -26,8 +26,10 @@ pub(crate) fn ssh_terminal_cancel_launch<R: Runtime>(
     state: State<'_, AppState<R>>,
     terminal_id: String,
     attempt: LaunchAttemptRef,
+    secret_prompt_id: Option<String>,
 ) -> Result<LaunchSnapshot, LaunchError> {
-    access(&window, state.inner(), &terminal_id, attempt, Operation::Cancel)
+    let op = secret_prompt_id.as_deref().map_or(Operation::Cancel, Operation::SkipSecret);
+    access(&window, state.inner(), &terminal_id, attempt, op)
 }
 
 #[tauri::command]

@@ -49,6 +49,7 @@ pub struct Server {
     pub user: String,
     pub counters: Arc<Counters>,
     pub refuse: bool,
+    pub retry_password: bool,
     pub target: Option<Box<Server>>,
     pub deny_jump: bool,
     pub sftp_faults: Arc<Mutex<SftpFaults>>,
@@ -68,6 +69,7 @@ impl Server {
             user: user.into(),
             counters: Arc::new(Counters::default()),
             refuse: false,
+            retry_password: false,
             target: None,
             deny_jump: false,
             sftp_faults: Arc::default(),
@@ -106,6 +108,12 @@ impl server::Handler for Server {
         self.counters.principals.lock().push(user.into());
         Ok(if user == self.user && password == self.password {
             Auth::Accept
+        } else if self.retry_password {
+            // russh removes Password from the offered methods after a bare
+            // reject. The retry fixture must explicitly keep offering it.
+            let mut methods = russh::MethodSet::empty();
+            methods.push(russh::MethodKind::Password);
+            Auth::Reject { proceed_with_methods: Some(methods), partial_success: false }
         } else {
             Auth::reject()
         })

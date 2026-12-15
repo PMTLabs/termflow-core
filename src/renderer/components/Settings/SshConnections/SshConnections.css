@@ -50,6 +50,8 @@
 .ssh-connection-editor .ssh-delete-btn { align-self:stretch; justify-content:center; padding:0 8px; line-height:1; }
 .ssh-connection-editor .ssh-delete-btn svg { display:block; }
 .ssh-connection-editor .ssh-actions-end { margin-left:auto; justify-content:flex-end; }
+.ssh-auto-connect { position:relative; display:flex; align-items:center; gap:8px; }
+.ssh-auto-connect .setting-checkbox { margin:0; }
 .ssh-editor-help { display:flex; flex-direction:column; gap:2px; margin-top:8px; color:var(--text-secondary); }
 /* The row needs ~333px in headless Edge (measured, D88). The window has no minimum width, so a single-column
    editor can get narrower than that; only then do the two groups wrap, never below that width's neighbours. */

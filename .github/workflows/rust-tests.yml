@@ -155,6 +155,10 @@ jobs:
         working-directory: mcp-server
         run: bun test
 
+      - name: Build the desktop executable for real OpenSSH askpass tests
+        working-directory: src-tauri
+        run: cargo build --bin termflow-app
+
       # Linux: unit + integration (--features integration-tests).
       # Windows/macOS: unit suite only (test-args empty).
       - name: Run Rust tests

@@ -26,6 +26,8 @@ export function OwnedSshLaunchNotice({ terminalId, paneId, owner, processId, con
   const pane = useSelector((state: RootState) => state.sshSession.byTerminal[terminalId]);
   const view = pane?.session;
   const reattached = pane?.connectionId === connectionId && pane?.reattachedProcessId === processId;
+  // Restored at app start with automatic connect off, or carried here while still waiting.
+  const held = (pane?.heldProcessId === processId && pane.connectionId === connectionId) || terminalService.isSshLaunchHeld(terminalId);
   const summary = useSelector((state: RootState) => selectSshLaunch(state, terminalId));
   const surface = useSurfaceHost(terminalId);
   const [binding, setBinding] = useState<{ owner: PaneCapture; snapshot: LaunchSnapshot }>();
@@ -34,7 +36,7 @@ export function OwnedSshLaunchNotice({ terminalId, paneId, owner, processId, con
   // D63: a reattached pane with no session and no launch in this run has nothing to wait for,
   // so the launch watch stops re-reading it. Once a session exists (a reconnect started outside
   // this notice), poll again until its launch registers: not every launch stage emits an event.
-  settled.current = reattached && !snapshot && !view;
+  settled.current = (reattached || held) && !snapshot && !view;
   const [failure, setFailure] = useState<{ code: string; message: string }>();
   const [retrying, setRetrying] = useState(false);
   const flight = useRef(false);
@@ -75,11 +77,11 @@ export function OwnedSshLaunchNotice({ terminalId, paneId, owner, processId, con
   // Refresh a settled pane too, including reconnects initiated outside this notice.
   useEffect(() => { watch.current?.refresh(); }, [summary?.sessionGeneration, view?.generation]);
 
-  const cancel = async (attempt: LaunchAttemptRef) => {
+  const cancel = async (attempt: LaunchAttemptRef, secretPromptId?: string) => {
     const current = live.current;
     if (!current()) return;
     try {
-      await window.electronAPI.ssh?.cancelTerminalLaunch(terminalId, attempt);
+      await window.electronAPI.ssh?.cancelTerminalLaunch(terminalId, attempt, secretPromptId);
       if (current()) watch.current?.refresh();
     } catch (error) {
       if (current()) setFailure(sshLaunchFailure(error));
@@ -121,6 +123,11 @@ export function OwnedSshLaunchNotice({ terminalId, paneId, owner, processId, con
         const error = launchSshInTab(connectionId);
         if (error) store.dispatch(addToast({ message: error, type: 'warning' }));
       }}>Open a new SSH tab</button>
+    </SshLaunchStrip>
+    : held && !current && !summary && !view
+    ? <SshLaunchStrip status={retrying ? undefined : 'Not connected. This SSH tab was restored when TermFlow started.'}
+      overlay={failure && <div className="ssh-launch-overlay"><div role="alert">{failure.message}</div></div>}>
+      <button type="button" className="au-btn" disabled={retrying} onClick={reconnect}>Connect</button>
     </SshLaunchStrip>
     : <SshLaunchNotice snapshot={current} view={view} failure={failure} retrying={retrying}
     onCancel={cancel} onReconnect={reconnect}

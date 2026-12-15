@@ -7,6 +7,9 @@ import { sshPickerUnavailable, type SshPickerLaunch } from '../../services/sshPi
 import { CanvasMenuItem } from '../Canvas/CanvasMenu';
 import { useOpenSshConnections, type SshPickerInvocation } from './AllSshConnectionsDialog';
 
+const quickIcon = <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
+  stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"><path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8z" /></svg>;
+
 export function SshConnectionsMenuSection({ variant, capture, onClose }: {
   variant: 'dropdown' | 'canvas';
   capture: () => SshPickerInvocation;
@@ -29,20 +32,23 @@ export function SshConnectionsMenuSection({ variant, capture, onClose }: {
     const error = launch(id);
     if (error) notify(error);
   };
-  const showAll = () => {
+  const openDialog = (quickConnect: boolean) => {
     if (!open) return;
     const request = capture();
     onClose();
-    open(request);
+    open({ ...request, quickConnect });
   };
 
+  const showAll = () => openDialog(false);
+  const showQuick = () => openDialog(true);
+
   const headerClass = canvas ? 'context-menu-header' : 'dropdown-header';
-  const row = (key: string, label: string, detail: string | undefined, onClick: () => void, disabled = false) => {
+  const row = (key: string, label: string, detail: string | undefined, onClick: () => void, disabled = false, icon: React.ReactNode = '⌁') => {
     const name = <span className="ssh-menu-label"><span>{label}</span>{detail && <small>{detail}</small>}</span>;
     return canvas
-      ? <CanvasMenuItem key={key} icon="⌁" onClick={onClick} disabled={disabled}>{name}</CanvasMenuItem>
+      ? <CanvasMenuItem key={key} icon={icon} onClick={onClick} disabled={disabled}>{name}</CanvasMenuItem>
       : <button key={key} type="button" className={`dropdown-item ssh-menu-item${disabled ? ' disabled' : ''}`}
-          onClick={onClick} disabled={disabled}><span className="profile-icon" aria-hidden="true">⌁</span>{name}</button>;
+          onClick={onClick} disabled={disabled}><span className="profile-icon" aria-hidden="true">{icon}</span>{name}</button>;
   };
 
   return <>
@@ -51,6 +57,7 @@ export function SshConnectionsMenuSection({ variant, capture, onClose }: {
     {unavailable && <div className={`${headerClass} ssh-menu-reason`}>{unavailable}</div>}
     {rows.filter(({ connection }) => connection.bookmarked).map(({ connection, host, breadcrumb }) =>
       row(connection.id, connection.name, `${host} · ${breadcrumb || 'Top level'}`, () => pick(connection.id), !!unavailable))}
+    {row('ssh-quick-connect', 'Quick connect…', undefined, showQuick, !open, quickIcon)}
     {row('all-ssh-connections', 'All SSH Connections…', undefined, showAll, !open)}
   </>;
 }

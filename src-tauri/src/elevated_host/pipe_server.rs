@@ -113,6 +113,11 @@ impl AdminPipeListener {
     }
 }
 
+/// First instance of a local-only pipe restricted to the current user.
+pub(crate) fn owner_only_pipe(name: &str) -> io::Result<NamedPipeServer> {
+    secured_instance(name, &require_sid(current_user_sid_string())?, true)
+}
+
 /// Mint one fresh, secured pipe instance. `first_pipe_instance(true)` refuses
 /// to create a second instance of the same name — the same anti-squatting
 /// guard `pipe_windows.rs` documents for the primary sidecar.
@@ -133,6 +138,7 @@ fn secured_instance(name: &str, sid: &str, first_instance: bool) -> io::Result<N
     // it, so it is freed immediately after.
     let result = unsafe {
         ServerOptions::new()
+            .reject_remote_clients(true)
             .first_pipe_instance(first_instance)
             .create_with_security_attributes_raw(name, &mut sa as *mut _ as *mut std::ffi::c_void)
     };

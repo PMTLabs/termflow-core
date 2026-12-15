@@ -10,6 +10,8 @@ export interface SshConnectionInput {
   id?: string; folderId: string | null; name: string; host: string; port: number; user: string;
   auth: SshAuth; identityFile: string | null; jumpConnectionId: string | null;
   extraOptions: [string, string][]; bookmarked: boolean;
+  /** Connect restored panes when the app starts; absent means off. */
+  autoConnect?: boolean;
 }
 export interface SshConnection extends Omit<SshConnectionInput, 'id'> { id: string; order: number; lastUsedAt: number | null; hasSavedSecret: boolean }
 export interface SshView { revision: number; folders: SshFolder[]; connections: SshConnection[]; loadError: SshError | null }
@@ -67,7 +69,7 @@ export interface LaunchSnapshot {
 export interface SshLaunchEvent { terminalId: string; state: 'typed' | 'running' | 'ended' }
 export interface SshLaunchApi {
   launchTerminal(terminalId: string, connectionId: string, attempt: LaunchAttemptRef): Promise<LaunchSnapshot>;
-  cancelTerminalLaunch(terminalId: string, attempt: LaunchAttemptRef): Promise<LaunchSnapshot>;
+  cancelTerminalLaunch(terminalId: string, attempt: LaunchAttemptRef, secretPromptId?: string): Promise<LaunchSnapshot>;
   terminalLaunchState(terminalId: string, attempt: LaunchAttemptRef): Promise<LaunchSnapshot>;
 }
 
@@ -89,7 +91,7 @@ export type SshState = 'connecting' | 'needs-secret' | 'needs-hostkey' | 'connec
 export interface SshPromptTarget { connectionId: string; host: string; port: number; user: string; hop: 'jump' | 'target' }
 export interface SshSessionView {
   terminalId?: string; probeId?: string; connectionId: string; state: SshState;
-  generation?: number; revision?: number; gate: 'pending' | 'verified' | 'network-error' | 'blocked';
+  generation?: number; revision?: number; gate: 'pending' | 'verified' | 'network-error' | 'auth-fallback' | 'blocked';
   reason?: string;
   /** Kebab-case code for `reason` (a backend SessionError code or `saved-credential-unavailable`); read this, never the text. */
   errorCode?: string;

@@ -62,6 +62,8 @@ export interface DetachTerminal {
   // A restored SSH pane the source window had not launched yet (D105: it waits
   // for first activation). The destination launches it instead.
   sshLaunchDeferred?: true;
+  // A pane restored at app start that waits for the user to click Connect; it keeps waiting.
+  sshLaunchHeld?: true;
 }
 
 export interface DetachPayload {

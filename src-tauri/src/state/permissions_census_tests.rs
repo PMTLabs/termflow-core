@@ -78,7 +78,17 @@ fn unix_host_evidence_census_and_mutations() {
     for (path, text) in super::mcp_hold_census_tests::production_sources() {
         let src = Src::production(&text);
         for _ in find_calls(&src.masked, "UnixStream::connect(") {
-            connects.push(path.file_name().unwrap().to_string_lossy().to_string());
+            // These two sockets carry the private askpass protocol, not a PTY
+            // host connection. Pin their full suffixes rather than admitting
+            // arbitrary files named helper.rs or tests.rs.
+            let site = if path.ends_with("ssh/askpass/helper.rs") {
+                "askpass/helper.rs".into()
+            } else if path.ends_with("ssh/askpass/tests.rs") {
+                "askpass/tests.rs".into()
+            } else {
+                path.file_name().unwrap().to_string_lossy().into_owned()
+            };
+            connects.push(site);
         }
         for _ in find_calls(&src.masked, "wire_client(") {
             wires.push(path.file_name().unwrap().to_string_lossy().to_string());
@@ -86,7 +96,7 @@ fn unix_host_evidence_census_and_mutations() {
     }
     connects.sort();
     wires.sort();
-    assert_eq!(connects, ["host_connect.rs", "pty_host_client.rs", "pty_host_client.rs"]);
+    assert_eq!(connects, ["askpass/helper.rs", "askpass/tests.rs", "host_connect.rs", "pty_host_client.rs", "pty_host_client.rs"]);
     // Windows named-pipe client and elevated inbound pipe, plus the Unix helper.
     assert_eq!(wires, ["pty_host_client.rs", "pty_host_client.rs", "terminals.rs"]);
 }

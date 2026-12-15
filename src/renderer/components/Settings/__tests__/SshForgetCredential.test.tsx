@@ -42,7 +42,7 @@ test('Cancel does not mutate; confirmation applies the view, announces success a
   const ui = editor();
   try {
     const description = button('Forget', ui.host).getAttribute('aria-describedby');
-    expect(document.getElementById(description!)?.textContent).toBe('Saved credential for the app channel');
+    expect(document.getElementById(description!)?.textContent).toBe('Saved SSH credential');
     await click(button('Forget', ui.host));
     const dialog = () => document.querySelector('[role="dialog"]')!;
     expect(dialog().textContent).toContain("Forget the saved credential for One? You'll be asked for it next time.");

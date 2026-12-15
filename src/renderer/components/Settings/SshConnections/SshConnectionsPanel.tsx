@@ -13,6 +13,7 @@ import { SshFolderDialog } from './SshFolderDialog';
 import { SshConnectionEditor } from './SshConnectionEditor';
 import { refreshReadOnly, sshErrorMessage } from './sshErrors';
 import '../Automations/AutomationsPanel.css'; // house .au-btn / .au-seg button styles shared by Settings panels
+import '../../Ssh/SshHint.css';
 import './SshConnections.css';
 export function SshConnectionsPanel() {
   const dispatch = useDispatch(); const state = useSelector((s: RootState) => s.ssh); const tree = useSelector(selectTree);

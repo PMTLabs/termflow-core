@@ -130,7 +130,7 @@ test('Escape on an unchanged prompt id uses the latest qualified cancel receipt'
   const ref = { ...base.attempt, attemptReceipt: { ...base.attempt.attemptReceipt, reason: 'Current receipt' } };
   act(() => root.render(<SshLaunchNotice {...callbacks} snapshot={{ ...base, attempt: ref }} view={view} />));
   act(() => el.querySelector('.ssh-prompt')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-  expect(callbacks.onCancel.mock.calls).toEqual([[ref]]);
+  expect(callbacks.onCancel.mock.calls).toEqual([[ref, 'same-prompt']]);
 });
 
 test('jump trust and target secret preserve their exact prompt receipts without reusing the jump id', async () => {

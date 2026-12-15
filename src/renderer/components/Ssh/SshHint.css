@@ -1,0 +1,6 @@
+/* A hover/focus hint. Its parent row is position:relative; the text opens above the row and spans at
+   most its width, so a scrolling container never clips it sideways. */
+.ssh-hint { display:inline-flex; align-items:center; justify-content:center; flex:none; width:16px; height:16px; border:1px solid var(--text-secondary); border-radius:50%; color:var(--text-secondary); font:italic 600 11px/1 Georgia, serif; cursor:help; }
+.ssh-hint:hover, .ssh-hint:focus-visible { border-color:var(--text-primary); color:var(--text-primary); }
+.ssh-hint-text { position:absolute; left:0; bottom:calc(100% + 6px); z-index:5; box-sizing:border-box; width:max-content; max-width:min(100%, 360px); padding:8px 10px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-primary); color:var(--text-primary); box-shadow:0 4px 14px rgba(0, 0, 0, .35); font-size:12px; line-height:1.45; visibility:hidden; pointer-events:none; }
+.ssh-hint:hover + .ssh-hint-text, .ssh-hint:focus-visible + .ssh-hint-text { visibility:visible; }

@@ -24,7 +24,7 @@ fn input(host: &str) -> ConnectionInput {
         id: None, folder_id: None, name: "Name".into(), host: host.into(), port: 2222,
         user: "operator".into(), auth: Auth::Agent, identity_file: None,
         jump_connection_id: None, extra_options: vec![("serveraliveinterval".into(), "30".into())],
-        bookmarked: false,
+        bookmarked: false, auto_connect: false,
     }
 }
 

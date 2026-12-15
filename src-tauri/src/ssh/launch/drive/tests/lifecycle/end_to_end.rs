@@ -68,6 +68,176 @@ async fn recorded(tcp: TcpListener, port: u16, profile: (String, Vec<String>)) -
     Recorded { f, shell, log, real, accept }
 }
 
+#[derive(Clone, Copy)]
+enum CredentialCase { Password, Key, Jump, Fallback }
+
+#[tokio::test]
+async fn real_openssh_password_and_remembered_reconnect_use_one_sign_in() {
+    credential_launch(CredentialCase::Password, default_profile()).await;
+}
+
+#[tokio::test]
+async fn real_openssh_encrypted_key_uses_one_sign_in() {
+    credential_launch(CredentialCase::Key, default_profile()).await;
+}
+
+#[tokio::test]
+async fn real_openssh_proxy_uses_each_hops_password_once() {
+    credential_launch(CredentialCase::Jump, default_profile()).await;
+}
+
+#[tokio::test]
+async fn real_openssh_wrong_answer_reprompts_without_console_echo() {
+    credential_launch(CredentialCase::Fallback, default_profile()).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn real_openssh_askpass_from_git_bash() {
+    credential_launch(CredentialCase::Password, git_bash_profile()).await;
+}
+
+async fn credential_launch(case: CredentialCase, profile: (String, Vec<String>)) {
+    let _gate = crate::pty_host_client::test_dirs::child_process_gate();
+    let (tcp, port) = listener().await;
+    let mut server = Server::new(1, "alice");
+    let passphrase = "spikepass";
+    let private_key = include_str!("../../../../fixtures/client_enc");
+    if matches!(case, CredentialCase::Key) {
+        server.client = russh::keys::decode_secret_key(private_key, Some(passphrase)).unwrap().public_key().clone();
+    }
+    let target_port = if matches!(case, CredentialCase::Jump) {
+        server.target = Some(Box::new(Server::new(2, "destination")));
+        if port == 2222 { 2223 } else { 2222 }
+    } else { port };
+    let mut f = Fixture::unplaced(server.clone(), Arc::new(MemoryStreams(server.clone())));
+    let identity = matches!(case, CredentialCase::Key).then(|| {
+        // Use the same private owner-only fixture publisher as the existing
+        // OpenSSH key tests; this file contains the encrypted key, not its password.
+        f.port.helper_root().unwrap().publish(ProcessIdentity::capture(std::process::id()).unwrap(),
+            HelperKind::AttemptPayload, "json", private_key.as_bytes()).unwrap()
+    });
+    f.store.transact(|store| {
+        let row = &mut store.connections[0];
+        row.host = "127.0.0.1".into();
+        row.port = target_port;
+        if let Some(identity) = &identity {
+            row.auth = Auth::KeyFile;
+            row.identity_file = Some(identity.path().to_str().unwrap().into());
+        }
+        if matches!(case, CredentialCase::Jump) {
+            let jump = &mut store.connections[1];
+            jump.host = "127.0.0.1".into();
+            jump.port = port;
+        }
+        Ok(())
+    }, |_| {}).unwrap();
+    let mut trust = format!("{} {}\n", lookup_token("127.0.0.1", port), server.host.public_key().to_openssh().unwrap());
+    if let Some(target) = &server.target {
+        trust += &format!("{} {}\n", lookup_token("127.0.0.1", target_port), target.host.public_key().to_openssh().unwrap());
+    }
+    f.seed(&trust);
+    let app = format!("termflow-app{}", std::env::consts::EXE_SUFFIX);
+    let helper = std::env::var_os("TERMFLOW_TEST_ASKPASS").map(PathBuf::from).or_else(|| {
+        // Cargo can place the library test in deps/ or deeper in build/app/*/out/.
+        let test = std::env::current_exe().ok()?;
+        test.ancestors().skip(1).map(|dir| dir.join(&app)).find(|path| path.is_file())
+    }).expect("build termflow-app before the real OpenSSH askpass tests");
+    let p = Arc::get_mut(&mut f.port).unwrap();
+    p.native_bare = true;
+    p.askpass = Some(helper);
+    p.ssh = Some(real_ssh());
+    let manual_password = "manual-fallback-canary";
+    if matches!(case, CredentialCase::Fallback) {
+        server.password = manual_password.into();
+        server.retry_password = true;
+    }
+    let accept = tokio::spawn(async move {
+        while let Ok((stream, _)) = tcp.accept().await { server.clone().start(Box::new(stream)); }
+    });
+    let (f, mut shell) = local_with_profile(f, profile).await;
+    let mut attempt = f.open();
+    f.register(&attempt);
+    let first_prompt = f.phase(SessionState::NeedsSecret).await;
+    assert!(f.tick(&attempt));
+    f.zero();
+    match case {
+        CredentialCase::Key => f.secret(&first_prompt, passphrase, true).unwrap(),
+        CredentialCase::Password | CredentialCase::Fallback => f.secret(&first_prompt, &f.server.password, true).unwrap(),
+        CredentialCase::Jump => {
+            assert_eq!(first_prompt.prompt_target.as_ref().unwrap().hop, "jump");
+            f.secret(&first_prompt, &f.server.password, false).unwrap();
+            let target = tokio::time::timeout(DEADLINE, async {
+                loop {
+                    let v = f.sessions.state(LEAF, false).unwrap();
+                    if v.state == SessionState::NeedsSecret && v.prompt_id != first_prompt.prompt_id { break v; }
+                    tokio::time::sleep(CHECK_INTERVAL).await;
+                }
+            }).await.unwrap();
+            assert_eq!(target.prompt_target.as_ref().unwrap().hop, "target");
+            f.secret(&target, &f.server.target.as_ref().unwrap().password, false).unwrap();
+        }
+    }
+    let count = if matches!(case, CredentialCase::Password) { 2 } else { 1 };
+    for round in 0..count {
+        f.auth_complete().await;
+        tokio::time::timeout(DEADLINE, async {
+            while f.tick(&attempt) { tokio::time::sleep(CHECK_INTERVAL).await; }
+        }).await.unwrap();
+        let writes = String::from_utf8(f.typed_bytes()).unwrap();
+        let (argv, snapshot) = {
+            let attempts = f.launches.0.lock();
+            let entry = &attempts[LEAF];
+            let payload = entry.payload.as_ref().unwrap();
+            assert!(payload.askpass.is_some());
+            (payload.encoded.argv().to_vec(), entry.snapshot.clone())
+        };
+        if matches!(case, CredentialCase::Fallback) {
+            tokio::time::timeout(DEADLINE, async {
+                while !String::from_utf8_lossy(&shell.visible).contains("'s password:") {
+                    let bytes = shell.output.recv().await.expect("shell exited before fallback prompt");
+                    shell.feed(f.keys(), bytes, false);
+                }
+            }).await.unwrap_or_else(|_| panic!("askpass must fall back to the controlling console; PTY output: {}",
+                String::from_utf8_lossy(&shell.visible)));
+            // Simulate a human answering the native no-echo prompt, not the
+            // app relaying a stored value to the terminal.
+            shell.writer.lock().unwrap().write_all(format!("{manual_password}\r").as_bytes()).unwrap();
+        }
+        shell.prompt(f.keys(), true).await;
+        let visible = String::from_utf8_lossy(&shell.visible);
+        let target = f.server.target.as_deref().unwrap_or(&f.server);
+        assert_eq!(target.counters.ptys.load(Ordering::SeqCst), round + 1, "{visible}");
+        assert!(visible.contains("launch-shell-ok") && !visible.contains("Enter passphrase for key"), "{visible}");
+        assert_eq!(visible.contains("'s password:"), matches!(case, CredentialCase::Fallback));
+        let rendered = json!([argv, snapshot, *f.port.events.lock(), *f.session_events.0.lock()]).to_string();
+        let secrets = [&f.server.password[..], &target.password[..], passphrase, manual_password];
+        for evidence in [writes.as_str(), rendered.as_str(), &visible] {
+            assert!(secrets.iter().all(|secret| !evidence.contains(secret)));
+        }
+        assert_files_redacted(f.port.helper_root().unwrap().path(), &secrets);
+        if round + 1 < count {
+            attempt = f.reference(&reconnect_core(f.keys(), &f.sessions, LEAF).unwrap());
+            f.register(&attempt);
+        }
+    }
+    let prompts = f.session_events.0.lock().iter().filter(|v| v.state == SessionState::NeedsSecret).count();
+    assert_eq!(prompts, if matches!(case, CredentialCase::Jump) { 2 } else { 1 });
+    f.shutdown().await;
+    accept.abort();
+}
+
+fn assert_files_redacted(dir: &Path, secrets: &[&str]) {
+    for file in std::fs::read_dir(dir).unwrap() {
+        let file = file.unwrap();
+        if file.file_type().unwrap().is_dir() { assert_files_redacted(&file.path(), secrets); }
+        else if let Ok(bytes) = std::fs::read(file.path()) {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(secrets.iter().all(|secret| !text.contains(secret)), "unexpected credential in a launch file");
+        }
+    }
+}
+
 fn invocations(log: &Path) -> Vec<Value> {
     std::fs::read_to_string(log).unwrap_or_default().lines()
         .map(|line| serde_json::from_str(line).unwrap())
