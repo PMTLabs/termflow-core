@@ -109,6 +109,12 @@ pub fn matches_pins(dir: &Path) -> bool {
     })
 }
 
+/// How many folders, starting at the exe's own, the debug-only walk inspects. The
+/// deepest case is a sidecar test exe in Cargo's per-unit layout (Cargo 1.100):
+/// `src-tauri/pty-host/target/[<triple>/]debug/build/<pkg>/<hash>/out`, where
+/// `src-tauri` is the 9th folder.
+const DEV_WALK_DEPTH: usize = 9;
+
 /// Where the *unstaged* pair ships: `<exe dir>/resources/binaries/conpty/<arch>`
 /// (installed layout) or, in debug builds only, `src-tauri/binaries/conpty/<arch>`
 /// found by walking up from the exe (`bun run dev`).
@@ -122,7 +128,7 @@ pub fn bundled_source(exe_dir: &Path) -> Option<PathBuf> {
         return Some(installed);
     }
     if cfg!(debug_assertions) {
-        for anc in exe_dir.ancestors().take(6) {
+        for anc in exe_dir.ancestors().take(DEV_WALK_DEPTH) {
             let dev = anc.join("binaries").join("conpty").join(arch_dir());
             if has_pair(&dev) {
                 return Some(dev);
@@ -337,6 +343,31 @@ mod tests {
         assert!(has_pair(&d), "missing pinned ConPTY pair in {}", d.display());
         assert!(matches_pins(&d), "shipped binaries differ from PINS — update both together");
         assert!(is_signed(&d.join(DLL)) && is_signed(&d.join(HOST)));
+    }
+
+    /// Cargo moved test exes from `deps/` to `build/<pkg>/<hash>/out/`; the debug walk
+    /// must reach `src-tauri` from both, with and without an explicit `--target`.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_walk_finds_the_pair_from_every_cargo_layout() {
+        let root = scratch("layouts");
+        let tauri = root.join("src-tauri");
+        let pair = tauri.join("binaries").join("conpty").join(arch_dir());
+        std::fs::create_dir_all(&pair).unwrap();
+        for f in [DLL, HOST] {
+            std::fs::write(pair.join(f), b"x").unwrap();
+        }
+        for exe_dir in [
+            "target/debug",
+            "target/debug/deps",
+            "pty-host/target/debug/deps",
+            "target/debug/build/pkg/0123/out",
+            "pty-host/target/debug/build/pkg/0123/out",
+            "pty-host/target/x86_64-pc-windows-msvc/debug/build/pkg/0123/out",
+        ] {
+            assert_eq!(bundled_source(&tauri.join(exe_dir)), Some(pair.clone()), "{exe_dir}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
