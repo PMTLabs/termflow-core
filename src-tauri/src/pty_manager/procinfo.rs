@@ -215,8 +215,8 @@ pub fn foreground_command_lines(parent_pid: u32, sys: &System) -> Vec<String> {
 /// **TermFlow itself injected** into the user's shell.
 ///
 /// **Why the injected script must not be a haystack.** Both spawn paths (`spawn_terminal` and
-/// `build_spawn_spec`) append `-NoExit -Command <PS_CWD_INTEGRATION>` to every interactive
-/// PowerShell, and that script is ~300 characters of app-authored text containing `CurrentDirectory`,
+/// `build_spawn_spec`) append `-NoExit -Command <PS_CWD_INTEGRATION>` (or `-NoExit -File <script>`,
+/// see `ps_hook_file`) to every interactive PowerShell, and that script is ~300 characters of app-authored text containing `CurrentDirectory`,
 /// `FileSystem`, `[Environment]`, `[Console]::Write`, `Provider.Name`, `ProviderPath`, `prompt`,
 /// `try`, `catch`, `function`… Once `Command contains` began reading the SHELL link of the chain
 /// (which it must, or an idle `pwsh` stops matching `pwsh`), every one of those words would select
@@ -231,11 +231,12 @@ pub fn command_line_for(argv: &[String], name: &str) -> String {
     let mut dropped = vec![false; argv.len()];
     for (i, arg) in argv.iter().enumerate() {
         let ssh_hook = i >= 1 && argv[i - 1] == "-Command" && is_powershell_hook_command(arg);
-        if arg != PS_CWD_INTEGRATION && !ssh_hook {
+        let file_hook = i >= 1 && super::ps_hook_file::is_hook_file_arg(&argv[i - 1], arg);
+        if arg != PS_CWD_INTEGRATION && !ssh_hook && !file_hook {
             continue;
         }
         dropped[i] = true;
-        if i >= 1 && argv[i - 1] == "-Command" {
+        if i >= 1 && (argv[i - 1] == "-Command" || file_hook) {
             dropped[i - 1] = true;
             if i >= 2 && argv[i - 2] == "-NoExit" {
                 dropped[i - 2] = true;
@@ -864,6 +865,17 @@ mod chain_tests {
         assert_eq!(
             super::command_line_for(&user, "pwsh.exe"),
             "pwsh.exe -NoExit -Command Write-Host hi"
+        );
+
+        // The script-file form goes whole, and a profile's own `-File` stays.
+        let hook = format!(r"C:\data\{}", crate::pty_manager::ps_hook_file::FILE_NAME);
+        let with_file = |file: &str| -> Vec<String> {
+            ["pwsh.exe", "-NoLogo", "-NoExit", "-File", file].map(Into::into).into()
+        };
+        assert_eq!(super::command_line_for(&with_file(&hook), "pwsh.exe"), "pwsh.exe -NoLogo");
+        assert_eq!(
+            super::command_line_for(&with_file(r"C:\my\setup.ps1"), "pwsh.exe"),
+            r"pwsh.exe -NoLogo -NoExit -File C:\my\setup.ps1"
         );
 
         // Empty argv is what sysinfo returns for some system processes: the name stands in.

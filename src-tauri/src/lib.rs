@@ -933,6 +933,16 @@ pub fn run() {
         spawn_history_flush_task(state.clone());
         // Keep typing responsive while the terminals' own programs load the CPU.
         process_priority::spawn(state.clone());
+        // Not when this whole instance is elevated: see `ps_hook_file`.
+        #[cfg(windows)]
+        if crate::profile::current().integrity != crate::profile::Integrity::High {
+            match app.path().app_local_data_dir() {
+                Ok(dir) => pty_manager::ps_hook_file::install(dir, || {
+                    pty_manager::get_available_shells().into_iter().map(|shell| shell.path).collect()
+                }),
+                Err(e) => log::warn!("ps_hook_file: no local data folder: {e}"),
+            }
+        }
         // Terminal Automations (plan 028 §2.1): the tap, the evaluator and the targeting tick.
         automation_engine::spawn(state.clone());
 

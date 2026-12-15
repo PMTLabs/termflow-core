@@ -546,7 +546,12 @@ pub(super) async fn run_create(state: &AppState, req: SpawnRequest, cg: u64) -> 
         spec.args = shell_args.clone().unwrap_or_default();
         Some(ssh_shell::PreparedShell::register(&state.app_handle, state.host_table.keys(), &process_id, cg, &mut spec, true, connection_id)
             .inspect_err(|error| log::warn!("SSH hosted terminal create rejected: {error}"))?)
-    } else { None };
+    } else {
+        if channel == crate::elevated_host::HostChannel::Primary {
+            pty_manager::ps_hook_file::upgrade(&spec.shell, &mut spec.args);
+        }
+        None
+    };
     let prompt_hook = if ssh_opt_in { ssh_shell::has_cwd_hook(&spec.shell) } else { prompt_hook };
     register_host_terminal(state, &ident, 0, &shell_name, name.as_deref(), cols, rows, prompt_hook, channel);
     spec.initial_cursor_row = stage_scrollback(state, &id, &process_id, CursorFrame::choose(client.inherit_cursor()), rows, cols);

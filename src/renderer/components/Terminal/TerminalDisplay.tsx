@@ -31,6 +31,8 @@ import { getCwdSnapshot } from '../../services/cwdSnapshot';
 import { inputHandler } from '../../services/InputHandler';
 import { insertTextIntoTerminal } from '../../services/insertTextIntoTerminal';
 import { terminalService } from '../../services/TerminalService';
+import { STARTING_SHELL_TEXT } from '../../services/paneStartupStatus';
+import { watchFirstVisibleOutput } from '../../services/firstVisibleOutput';
 import { termDiag, isTermDiagEnabled, setTermDiag } from '../../utils/diag';
 import { readClipboardText, writeClipboardText } from '../../utils/clipboard';
 import { openNewTabWithDefaultProfile, openNewWindow, splitPaneById } from '../../services/paneActions';
@@ -90,6 +92,10 @@ interface TerminalDisplayProps {
   // through to the engine so it can gate the Ctrl+Backspace/Ctrl+Delete word-delete
   // shim (see TerminalEngineOptions.shellType).
   shellType?: string;
+  /** The shell was just spawned and has drawn nothing yet: keep the starting status up in place
+   *  of an empty terminal. The pane owns this and clears it from `onFirstOutput`. */
+  awaitingFirstOutput?: boolean;
+  onFirstOutput?: () => void;
   /**
    * The pane's session-closed actions, published into `surfaceChrome` so the Canvas overlay can
    * draw the same `SessionClosedBanner` this pane does (`plan/024` Req 4).
@@ -120,6 +126,8 @@ export const TerminalDisplay: React.FC<TerminalDisplayProps> = ({
   isActive = true,
   shouldFocus = true,
   shellType,
+  awaitingFirstOutput = false,
+  onFirstOutput,
 }) => {
   const dispatch = useDispatch();
   // plan/025 §2.7: the pane/tab mute pair shared with TerminalPane's header bell
@@ -752,6 +760,16 @@ export const TerminalDisplay: React.FC<TerminalDisplayProps> = ({
     }
   }, [processId]);
 
+  // Must stay below the mount effect: it reads the engine that effect creates.
+  useEffect(() => {
+    if (!awaitingFirstOutput || !onFirstOutput) return;
+    if (!engineRef.current) {
+      onFirstOutput(); // mount refused: nothing will ever draw
+      return;
+    }
+    return watchFirstVisibleOutput(engineRef.current.terminal, onFirstOutput);
+  }, [terminalId, processId, awaitingFirstOutput, onFirstOutput]);
+
   // Mark the current prompt-to-prompt span as "a program ran here", so the engine
   // can tint that scrollback once the program exits and the shell returns.
   //
@@ -1126,7 +1144,16 @@ export const TerminalDisplay: React.FC<TerminalDisplayProps> = ({
         className="terminal-display"
         onContextMenu={handleContextMenu}
         data-terminal-id={terminalId}
+        data-awaiting-output={awaitingFirstOutput || undefined}
       />
+      {awaitingFirstOutput && (
+        <div
+          className="terminal-startup-status"
+          style={{ fontFamily: store.getState().settings.fontFamily, fontSize }}
+        >
+          {STARTING_SHELL_TEXT}
+        </div>
+      )}
       <ScrollToBottomButton visible={!atBottom} onClick={scrollToBottomCb} />
       {search.open && <TerminalSearchBar search={search} />}
       {remoteHint.show && !broadcastActive && <RemoteSuggestChip onDismiss={remoteHint.dismiss} />}

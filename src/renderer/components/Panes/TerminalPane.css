@@ -213,8 +213,8 @@
 /* Top-row startup status (P0): shown immediately in place of a blank/centered
    placeholder while a new pane/tab's shell is starting, anchored to the
    content area's top-left — where the prompt/cwd normally first appears —
-   instead of centered like .terminal-placeholder. Removed once processId is
-   set (see getPaneStartupStatus / TerminalPane.tsx). */
+   instead of centered like .terminal-placeholder. Once processId is set,
+   TerminalDisplay keeps showing it until the shell first draws something. */
 .terminal-startup-status {
   position: absolute;
   top: 0;
@@ -226,6 +226,7 @@
      rather than a hardcoded stack. */
   color: var(--placeholder-color, #666666);
   white-space: nowrap;
+  pointer-events: none;
 }
 
 .terminal-startup-status.failed {

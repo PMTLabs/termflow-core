@@ -4,7 +4,7 @@ use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
 use std::thread;
 use tauri::Emitter;
 use super::cwd::exit_cwd_for;
-use super::spawn_spec::{FOREIGN_TERMINAL_ENV, HOST_CONTROL_ENV, PS_CWD_INTEGRATION, identity_env_value, loopback_no_proxy_env};
+use super::spawn_spec::{FOREIGN_TERMINAL_ENV, HOST_CONTROL_ENV, identity_env_value, loopback_no_proxy_env};
 
 /// Find the last valid UTF-8 boundary in a byte slice.
 /// Returns the index up to which the data is valid UTF-8.
@@ -122,6 +122,7 @@ pub(super) fn build_local_shell_command(
             n.contains("powershell") || n.contains("pwsh")
         };
 
+    let hook_args = super::ps_hook_file::hook_args(shell_path.as_deref().unwrap_or_default());
     let mut cmd_builder = if let Some(path) = shell_path {
         CommandBuilder::new(path)
     } else if cfg!(target_os = "windows") {
@@ -193,8 +194,7 @@ pub(super) fn build_local_shell_command(
     if is_powershell && !has_command_flag {
         // Inject the cwd-sync + OSC 9;9 prompt integration (see PS_CWD_INTEGRATION).
         cmd_builder.arg("-NoExit");
-        cmd_builder.arg("-Command");
-        cmd_builder.arg(PS_CWD_INTEGRATION);
+        cmd_builder.args(hook_args);
     }
 
     if let Some(dir) = cwd {
