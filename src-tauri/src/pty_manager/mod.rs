@@ -4,6 +4,7 @@ pub(crate) mod osc7;
 mod procinfo;
 pub(crate) use procinfo::native_process_birth;
 mod profiles;
+pub(crate) mod ps_hook_file;
 mod spawn;
 mod local_process;
 mod spawn_spec;

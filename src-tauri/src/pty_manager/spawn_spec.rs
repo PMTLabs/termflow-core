@@ -1,6 +1,7 @@
 use std::path::Path;
 
-/// PowerShell prompt integration injected via `-Command` (see `spawn_terminal`). Both
+/// PowerShell prompt integration injected via `-Command` (see `spawn_terminal`), or for
+/// PowerShell 7 via `-File` with this same text (see `ps_hook_file`). Both
 /// jobs are gated on a FileSystem location — a registry/cert PSDrive cwd is neither a
 /// spawnable directory nor a valid Win32 cwd:
 ///   1. Sync the Win32 process cwd to `$PWD` so native children launched from the
