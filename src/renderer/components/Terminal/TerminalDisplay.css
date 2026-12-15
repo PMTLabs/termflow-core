@@ -26,6 +26,12 @@
   isolation: isolate;
 }
 
+/* Hides the lone cursor behind the starting status. Opacity, not visibility: a hidden
+   element cannot hold focus, and keys typed while the shell starts must still reach it. */
+.terminal-display[data-awaiting-output] .xterm {
+  opacity: 0;
+}
+
 /* Override xterm.js styles for better integration */
 .terminal-display .xterm {
   height: 100%;

@@ -16,6 +16,8 @@ export function paneStartupFailureCode(error: unknown): PaneStartupFailure {
   return true;
 }
 
+export const STARTING_SHELL_TEXT = 'Starting new shell…';
+
 export interface PaneStartupStatus {
   text: string;
   failed: boolean;
@@ -41,5 +43,5 @@ export function getPaneStartupStatus(
     text: `TermFlow's data folder path can't be used for SSH helpers: ${startupFailed.reason}.`, failed: true,
   };
   if (startupFailed) return { text: 'Failed to start shell', failed: true };
-  return { text: 'Starting new shell…', failed: false };
+  return { text: STARTING_SHELL_TEXT, failed: false };
 }

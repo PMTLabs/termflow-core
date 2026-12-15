@@ -96,6 +96,10 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const paneRef = useRef<HTMLDivElement>(null);
   const [processBinding, setProcessBinding] = useState<{ pc: string; owner?: PaneCapture }>();
   const processId = processBinding?.pc;
+  // The process this pane just spawned, until it first draws something. Never set for a reused,
+  // reattached or restarted session: those have a screen to show already.
+  const [startingPid, setStartingPid] = useState<string>();
+  const handleFirstOutput = useCallback(() => setStartingPid(undefined), []);
   const incarnation = useSyncExternalStore(paneIncarnations.subscribe,
     () => paneIncarnations.enabled && terminalId ? paneIncarnations.capture(terminalId, paneId) : undefined);
   const currentCopy = () => !paneIncarnations.enabled
@@ -235,6 +239,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       terminalInitPromises.delete(initKey);
     };
     setProcessBinding(undefined);
+    setStartingPid(undefined);
 
     // Clear any stale "Failed to start shell" status before (re)resolving this
     // terminalId, so an early-return path (reuse / locked / tab-gone) can never
@@ -402,6 +407,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         // engine (TerminalDisplay renders only once processId is set, and reads the
         // handoff on mount) — otherwise the popup leaks keystrokes into an agent CLI
         // that survived the update. Best-effort; never block terminal init.
+        let reattached = false;
         try {
           // `pid`, NOT `terminalId`. Design 014 re-keyed `reattach_prompt_hooks` and
           // `state.terminals` off the leaf onto the minted `pc-` process id
@@ -412,6 +418,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           const seed = await window.electronAPI.takeReattachPromptHook?.(pid);
           if (!current()) { releaseGuards(); return; }
           if (seed) {
+            reattached = true;
             terminalService.stashPromptGate(
               terminalId,
               reattachPromptGate(seed.promptHook, seed.atPrompt),
@@ -431,6 +438,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         }
 
         if (!current()) { releaseGuards(); return; }
+        // SSH panes report their own connection progress.
+        if (!reattached && !launchId) setStartingPid(pid);
         setProcessBinding({ pc: pid, owner: pi });
 
         // Creation is done: release the in-flight lock/promise. The reuse path
@@ -981,6 +990,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               fontWeightBold={fontWeightBold}
               isActive={isTabActive}
               shellType={finalShellTypeForDisplay}
+              awaitingFirstOutput={startingPid === processId}
+              onFirstOutput={handleFirstOutput}
               // Focus this terminal only when it's the active pane of the active
               // tab — restores the cursor on tab switch / pane select.
               shouldFocus={isActive && isTabActive}
