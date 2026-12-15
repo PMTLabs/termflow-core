@@ -442,6 +442,10 @@ class StateManagerClass {
       // spawning. Best-effort: any failure falls through to the normal spawn path.
       // Reads appState directly (not the global tabPanes map), so it doesn't need
       // restoreTabPanesInPlace to have run yet.
+      // Only an app-start restore honours "Connect automatically"; loading a layout is the
+      // user's own request and still connects.
+      terminalService.markStartupSshPanes(Object.values(appState.tabPanes || {})
+        .flatMap(tree => describePanes(tree)).map(pane => pane.leaf));
       await this.reconcileExistingTerminals(appState, () => generation === this.loadGeneration);
       if (generation !== this.loadGeneration) return false;
 

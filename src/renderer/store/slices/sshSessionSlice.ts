@@ -13,7 +13,10 @@ export interface MetricsFence extends MetricsClock {
 }
 interface MetricsReading { sample: SshMetricsSample; deadline: number; fence: MetricsFence }
 export interface SshPaneState {
-  connectionId: string; session?: SshSessionView; reattachedProcessId?: string; metrics?: Record<string, unknown>; files?: unknown[]; browserPath?: string;
+  connectionId: string; session?: SshSessionView; reattachedProcessId?: string;
+  /** Restored at app start with automatic connect off: this shell waits for the user to connect. */
+  heldProcessId?: string;
+  metrics?: Record<string, unknown>; files?: unknown[]; browserPath?: string;
   metricsFence?: MetricsFence; metricsPreviousFences?: MetricsFence[]; metricsReading?: MetricsReading; metricsLastStamp?: number;
   metricsControl?: SshMetricsControl; metricsUnavailable?: string; metricsDelayed?: boolean;
 }
@@ -41,16 +44,17 @@ const slice = createSlice({ name: 'sshSession', initialState, reducers: {
     for (const id of Object.keys(state.byTerminal)) if (state.byTerminal[id].connectionId !== action.payload[id]) delete state.byTerminal[id];
     for (const [id, connectionId] of Object.entries(action.payload)) state.byTerminal[id] ??= { connectionId };
   },
-  sshAttachmentResolved(state, { payload }: PayloadAction<{ terminalId: string; connectionId: string; reattachedProcessId?: string }>) {
+  sshAttachmentResolved(state, { payload }: PayloadAction<{ terminalId: string; connectionId: string; reattachedProcessId?: string; heldProcessId?: string }>) {
     // A reattach can resolve before the owner sync creates the entry. Dropping the flag would
     // bring back the endless "Preparing SSH…" (P068-10), so create the entry for it. A later
     // owner sync keeps it (`??=`), or deletes it if the leaf is not tagged with this connection.
     // A fresh Create has nothing to record and must not create an entry early.
     const existing = state.byTerminal[payload.terminalId];
-    if (!existing && !payload.reattachedProcessId) return;
+    if (!existing && !payload.reattachedProcessId && !payload.heldProcessId) return;
     const pane = existing ?? (state.byTerminal[payload.terminalId] = { connectionId: payload.connectionId });
     if (pane.connectionId !== payload.connectionId) return;
     pane.reattachedProcessId = payload.reattachedProcessId;
+    pane.heldProcessId = payload.heldProcessId;
   },
   sshSessionObserved(state, action: PayloadAction<SshSessionView>) {
     const view = action.payload;

@@ -2,7 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-  // Velopack startup hook MUST run before anything else (it may relaunch/exit
+  if let Some(code) = app_lib::ssh::askpass_exit_code() {
+    std::process::exit(code);
+  }
+
+  // For normal app startup, the Velopack hook MUST run first (it may relaunch/exit
   // the process to service an install/update). Compiled out unless the
   // `velopack-updates` feature is enabled (GitHub distribution builds only).
   #[cfg(feature = "velopack-updates")]

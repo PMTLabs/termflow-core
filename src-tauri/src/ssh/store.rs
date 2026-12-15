@@ -180,6 +180,9 @@ pub struct Connection {
     pub jump_connection_id: Option<String>,
     pub extra_options: Vec<(String, String)>,
     pub bookmarked: bool,
+    /// Connect restored panes when the app starts. Absent on disk and on the wire when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_connect: bool,
     pub order: usize,
     pub last_used_at: Option<String>,
     pub secret: Option<String>,
@@ -207,6 +210,9 @@ pub struct ConnectionInput {
     pub jump_connection_id: Option<String>,
     pub extra_options: Vec<(String, String)>,
     pub bookmarked: bool,
+    /// Connect restored panes when the app starts. Absent on disk and on the wire when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_connect: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -240,6 +246,9 @@ pub struct ConnectionView {
     pub jump_connection_id: Option<String>,
     pub extra_options: Vec<(String, String)>,
     pub bookmarked: bool,
+    /// Connect restored panes when the app starts. Absent on disk and on the wire when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_connect: bool,
     pub order: usize,
     pub last_used_at: Option<i64>,
     pub has_saved_secret: bool,
@@ -281,6 +290,7 @@ impl Persisted {
                         jump_connection_id: c.jump_connection_id.clone(),
                         extra_options: c.extra_options.clone(),
                         bookmarked: c.bookmarked,
+                        auto_connect: c.auto_connect,
                         order: c.order,
                         // Keep the v1 on-disk string readable by older builds.
                         last_used_at: c.last_used_at.as_deref().and_then(|value| {
@@ -518,6 +528,7 @@ impl Persisted {
             jump_connection_id: input.jump_connection_id,
             extra_options: input.extra_options,
             bookmarked: input.bookmarked,
+            auto_connect: input.auto_connect,
             order: existing
                 .as_ref()
                 .filter(|c| c.folder_id == input.folder_id)
@@ -967,6 +978,7 @@ fn launch_definitions(data: &Persisted) -> Vec<Connection> {
         row.secret = None;
         row.last_used_at = None;
         row.bookmarked = false;
+        row.auto_connect = false;
         row.folder_id = None;
         row.order = 0;
     }

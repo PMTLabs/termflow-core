@@ -51,7 +51,11 @@ export class TerminalServiceClass {
   // valid only for that exact process. 'wait': a restored pane here waits for its first
   // activation. 'carried': another window handed the pane over while it waited; it
   // launches on its first launch query here, because the move is the user's activation.
-  private owedSshLaunches = new Map<string, { pc: string; how: 'wait' | 'carried' }>();
+  // 'held': restored at app start with the connection's automatic connect off; it launches
+  // only through reconnectSshTerminal, when the user asks.
+  private owedSshLaunches = new Map<string, { pc: string; how: 'wait' | 'carried' | 'held' }>();
+  // SSH panes restored by this app start whose shell has not been created yet.
+  private startupSshPanes = new Set<string>();
   // Keep the raw placement outcome even when its original copy leaves. A replacement
   // must wait for that work and bind its exact process, not race a Parked placement.
   private placements = new Map<string, { pi: PaneCapture; work: Promise<string>; pc?: string }>();
@@ -444,14 +448,20 @@ export class TerminalServiceClass {
       }
       const coldRestore = mode === 'Mount' && attemptPi && protocol.hasPendingRestore(attemptPi);
       if (attemptPi) protocol.setRestoreResolved(attemptPi);
+      const startup = this.startupSshPanes.delete(terminalId);
+      const rendererState = (window as Window & { __REDUX_STORE__?: typeof rendererStore }).__REDUX_STORE__?.getState();
+      const held = !!(freshSsh && coldRestore && startup)
+        && !rendererState?.ssh.view.connections.find(c => c.id === sshLaunchConnectionId)?.autoConnect;
+      if (held) this.owedSshLaunches.set(terminalId, { pc: processId, how: 'held' });
       if (sshLaunchConnectionId) {
         (window as any).__REDUX_STORE__?.dispatch(sshAttachmentResolved({
           terminalId, connectionId: sshLaunchConnectionId, reattachedProcessId: reattached ? processId : undefined,
+          heldProcessId: held ? processId : undefined,
         }));
       }
       this.bindCreated(terminalId, processId, owningTabId);
 
-      if (freshSsh && sshLaunchConnectionId && attemptPi) {
+      if (freshSsh && sshLaunchConnectionId && attemptPi && !held) {
         const launch = (owner: PaneCapture, launchPaneId: string | undefined, connectionId: string) => {
           if (this.sshLaunches.get(owner)?.pc === processId) return; // A carried launch already ran here.
           const placement = this.sshPlacement(terminalId, launchPaneId, owner, processId, connectionId);
@@ -566,6 +576,7 @@ export class TerminalServiceClass {
     const notAtPrompt = { ok: false, error: { code: 'NotAtPrompt', message: 'Return to the local prompt to reconnect' } } as const;
     const reconnect = async (): Promise<ReconnectSshResult> => {
       try {
+        const held = this.isSshLaunchHeld(terminalId);
         const old = await observeOwnedSshLaunch(this.api(), placement, 'query');
         if (!placement.current()) return { ok: false, error: staleSshLaunch };
         // Do not retire the app channel for a positively known live login, or
@@ -574,8 +585,10 @@ export class TerminalServiceClass {
         if (old?.snapshot && isWaitingForSshLaunch(old.snapshot.stage)) {
           return { ok: false, error: { code: 'InputLocked', message: 'Cancel the current SSH launch before reconnecting.' } };
         }
-        const result = await observeOwnedSshLaunch(this.api(), placement, 'reconnect');
+        // A held pane has no session to reconnect until its first launch opens one.
+        const result = await observeOwnedSshLaunch(this.api(), placement, held && !old ? 'open' : 'reconnect');
         if (!placement.current() || !result?.snapshot) return { ok: false, error: staleSshLaunch };
+        if (held) this.owedSshLaunches.delete(terminalId);
         let snapshot = result.snapshot;
         registered(snapshot);
         const generation = snapshot.attempt.sessionGeneration;
@@ -845,7 +858,23 @@ export class TerminalServiceClass {
 
   /** True while this window still owes the pane its first SSH launch, waiting or carried in (D105). */
   hasDeferredSshLaunch(terminalId: string): boolean {
-    return !!this.owedSshLaunch(terminalId);
+    const owed = this.owedSshLaunch(terminalId);
+    return !!owed && owed.how !== 'held';
+  }
+
+  /** True while a pane restored at app start waits for the user to connect it. */
+  isSshLaunchHeld(terminalId: string): boolean {
+    return this.owedSshLaunch(terminalId)?.how === 'held';
+  }
+
+  /** The source window was still holding this pane; keep holding it here. */
+  stashHeldSshLaunch(terminalId: string, pc: string): void {
+    this.owedSshLaunches.set(terminalId, { pc, how: 'held' });
+  }
+
+  /** Panes this app start is restoring; replaces any earlier set. */
+  markStartupSshPanes(terminalIds: Iterable<string>): void {
+    this.startupSshPanes = new Set(terminalIds);
   }
 
   /** The source window never launched this carried SSH pane; launch it on its first query here. */
@@ -890,6 +919,7 @@ export class TerminalServiceClass {
     this.promptGateHandoff.delete(terminalId);
     this.keyboardProtocolHandoff.delete(terminalId);
     this.owedSshLaunches.delete(terminalId);
+    this.startupSshPanes.delete(terminalId);
     console.log(`TerminalService: Detached terminal ${terminalId} (PTY left running)`);
   }
 

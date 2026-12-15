@@ -29,7 +29,7 @@ jest.mock('../useWireDrag', () => ({
 }));
 
 import { store } from '../../../store';
-import { button, key, otherProfile, preparePicker, profile, replaceSaved, saved } from '../../../__testFixtures__/sshPickerFixture';
+import { button, fillQuickField, key, otherProfile, preparePicker, profile, replaceSaved, saved, quickSubmit } from '../../../__testFixtures__/sshPickerFixture';
 import { CanvasMode } from '../CanvasMode';
 import { CanvasProfileMenu } from '../CanvasProfileMenu';
 import { NewTabDropdown } from '../../NewTabDropdown';
@@ -177,6 +177,35 @@ test('canvas_background_ssh_uses_captured_point_and_keeps_canvas_active', async 
   expect(store.getState().tabs.activeTabId).toBe(canvas);
   expect(geometryOnInsertion).toEqual([expect.objectContaining(rect)]);
   expect(createEdge).not.toHaveBeenCalled();
+});
+
+test.each(['tab', 'canvas'] as const)('quick connect uses the captured %s launch path', async kind => {
+  let canvas: string | null | undefined;
+  if (kind === 'canvas') {
+    canvas = mountCanvas(true);
+    act(() => mockPortClick({ fromId: source, x: 60, y: 80, side: 'e' }));
+    pick('Quick connect…', canvasMenu());
+  } else {
+    render(<NewTabDropdown />);
+    act(() => invoker().click());
+    pick('Quick connect…', dropdown());
+  }
+  act(() => fillQuickField('host', 'quick.example'));
+  await act(async () => quickSubmit().click());
+  expect(document.querySelector('.ssh-picker')).toBeNull();
+  expect(api.ssh.upsertConnection).toHaveBeenCalledTimes(1);
+  const tree = store.getState().panes.treesByTabId[tab().id];
+  expect(tree?.ssh?.connectionId).toBe('quick-saved');
+  expect(tab()).toMatchObject({ title: 'quick.example', isActive: kind === 'tab' });
+  if (kind === 'canvas') {
+    const rect = spawnRectNear(sourceRect, [sourceRect], 0);
+    expect(launch.mock.calls).toEqual([['quick-saved', { kind: 'canvas', rect, sourceTerminalId: source }]]);
+    expect(store.getState().tabs.activeTabId).toBe(canvas);
+    expect(jest.mocked(createEdge).mock.calls).toEqual([[source, tree?.terminalId]]);
+  } else {
+    expect(launch.mock.calls).toEqual([['quick-saved']]);
+    expect(createEdge).not.toHaveBeenCalled();
+  }
 });
 
 test('canvas_connector_popup_selection_keeps_source_wire_and_leaf_id', async () => {

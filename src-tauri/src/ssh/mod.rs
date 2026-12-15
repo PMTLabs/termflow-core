@@ -4,6 +4,8 @@ pub mod target;
 pub(crate) mod store_adapter;
 #[cfg(test)]
 mod t10_tests;
+pub(crate) mod askpass;
+pub use askpass::askpass_exit_code;
 pub mod auth;
 mod identity;
 #[cfg(test)]

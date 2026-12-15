@@ -7,6 +7,7 @@ use crate::{
         ssh_shell::posix::launch::{self, EncodedLaunch},
     },
     ssh::{
+        askpass::{Endpoint, Grants},
         launch_argv::{build_launch_argv, ProxyRuntime, PublishedLaunch},
         launch_process::{self, Observation, Tracker, NO_START},
         session::{engine_runtime, LaunchDefinition, LaunchState, SessionRegistry},
@@ -34,6 +35,7 @@ struct LaunchEvent<'a> {
 pub(super) trait LaunchPort: InputBackend {
     fn helper_root(&self) -> Result<HelperRoot, LaunchError>;
     fn open_ssh(&self) -> Result<String, LaunchError>;
+    fn askpass_helper(&self) -> Option<PathBuf> { None }
     fn bare_shell(&self, bound: &BoundSshShell) -> bool;
     fn launch_state(&self, terminal: &str, state: &'static str);
     #[cfg(test)]
@@ -53,6 +55,10 @@ impl<R: Runtime> LaunchPort for AppState<R> {
             return Err(Code::UnsupportedContext.into());
         }
         Ok(path)
+    }
+    fn askpass_helper(&self) -> Option<PathBuf> {
+        // Present in both editions, even when no PTY host is installed.
+        std::env::current_exe().ok()
     }
     fn bare_shell(&self, bound: &BoundSshShell) -> bool {
         native_bare_shell(bound)
@@ -153,6 +159,7 @@ fn native_ssh_error(error: crate::pty_manager::ssh_shell::NativeSshClient) -> La
 pub(super) struct Payload {
     encoded: EncodedLaunch,
     proxy: PublishedLaunch,
+    askpass: Option<Endpoint>,
     // Never serialized. These associate the process sample and command
     // boundary with this exact, immutable submission.
     _definition_revision: u64,
@@ -174,7 +181,11 @@ impl Watcher {
     }
 }
 impl Payload {
+    fn revoke_askpass(&self) {
+        if let Some(endpoint) = &self.askpass { endpoint.revoke(); }
+    }
     pub(super) fn retire(&self) {
+        self.revoke_askpass();
         let _ = self.encoded.retire_payload();
         let _ = self.proxy.retire_payload();
     }
@@ -194,6 +205,7 @@ impl Payload {
     }
 
     fn finish_after_return(self) {
+        self.revoke_askpass();
         let _ = self.encoded.finish_after_quiescence();
         // The foreground command returned, but an abruptly terminated SSH
         // could have left an orphaned ProxyCommand about to open its script.
@@ -213,6 +225,7 @@ struct Candidate {
     definition: LaunchDefinition,
     shell: String,
     bound: BoundSshShell,
+    grants: Option<Arc<Grants>>,
 }
 
 impl Candidate {
@@ -231,23 +244,34 @@ impl Candidate {
             path.to_str().map(str::to_owned).ok_or_else(|| std::io::Error::other("non-Unicode SSH helper path"))
         }).map_err(|_| Code::UnsupportedContext)?;
         let marker = launch_process::marker();
-        let encoded = (|| {
+        let mut askpass = self.grants.as_ref().and_then(|grants| {
+            let endpoint = port.askpass_helper().and_then(|path| Endpoint::start(&path, grants.clone()).ok().flatten());
+            if endpoint.is_none() { grants.clear(); }
+            endpoint
+        });
+        let encode = |askpass: Option<&Endpoint>| {
             let mut args = proxy.argv().to_vec();
             args.splice(1..1, ["-o".into(), marker.clone()]);
             #[cfg(windows)]
             {
                 args[0] = crate::pty_manager::ssh_shell::posix::native_ssh_outer_path(&self.shell, &args[0])?;
             }
-            encode_for_shell(
-                &self.shell,
-                args,
-                &root,
-                owner,
-                self.definition.target.hops.len(),
-                self.bound.effective_identity()
-                    .is_some_and(|(identity, _)| native_powershell_launcher(&self.shell, &identity)),
-            )
-        })();
+            let hook = self.bound.effective_identity()
+                .is_some_and(|(identity, _)| native_powershell_launcher(&self.shell, &identity));
+            let hop_count = self.definition.target.hops.len();
+            if let Some(endpoint) = askpass {
+                launch::encode_with_child_env(&self.shell, args, &root, owner.clone(), cfg!(unix) && hop_count == 2 && !hook, hook, endpoint.vars())
+            } else {
+                encode_for_shell(&self.shell, args, &root, owner.clone(), hop_count, hook)
+            }
+        };
+        let mut encoded = encode(askpass.as_ref());
+        if encoded.is_err() {
+            if let Some(endpoint) = askpass.take() {
+                endpoint.revoke();
+                encoded = encode(None);
+            }
+        }
         match encoded {
             Ok(encoded) => Ok(Payload {
                 command: launch_process::Command {
@@ -258,6 +282,7 @@ impl Candidate {
                 },
                 encoded,
                 proxy,
+                askpass,
                 _definition_revision: self.definition.revision,
                 ready: self.ready.clone(),
                 nonce: self.nonce.clone(),
@@ -271,7 +296,7 @@ impl Candidate {
 }
 
 fn eligible(gate: Gate) -> bool {
-    matches!(gate, Gate::Verified | Gate::NetworkError)
+    matches!(gate, Gate::Verified | Gate::NetworkError | Gate::AuthFallback)
 }
 
 struct Driver<'a, P> {
@@ -344,6 +369,22 @@ impl<P: LaunchPort> Driver<'_, P> {
     /// session public state is used as authorization: polling just wakes the
     /// decision, which relies on the nonce epoch and 067's typed receipt.
     fn tick(&self, now: Instant) -> bool {
+        let waiting = self.dispatch(now);
+        if !waiting {
+            self.sessions.with_launch_authority(self.terminal, |view, _, _, _, console| {
+                let failed = self.registry.0.lock().get(self.terminal).is_some_and(|entry| {
+                    entry.snapshot.attempt.session_generation == self.generation
+                        && matches!(entry.snapshot.stage, LaunchStage::Blocked | LaunchStage::Error | LaunchStage::Cancelled)
+                });
+                if view.generation == self.generation && failed {
+                    if let Some(grants) = console.grants { grants.clear(); }
+                }
+            });
+        }
+        waiting
+    }
+
+    fn dispatch(&self, now: Instant) -> bool {
         let candidate = match self.pick(now) {
             Step::Wait => return true,
             Step::Stop => return false,
@@ -431,7 +472,7 @@ impl<P: LaunchPort> Driver<'_, P> {
     }
 
     fn pick(&self, now: Instant) -> Step {
-        self.sessions.with_launch_authority(self.terminal, |view, placement, cancelled, definition| {
+        self.sessions.with_launch_authority(self.terminal, |view, placement, cancelled, definition, console| {
             let keys = self.keys();
             let _order = keys.input_owner_change();
             let mut attempts = self.registry.0.lock();
@@ -453,6 +494,12 @@ impl<P: LaunchPort> Driver<'_, P> {
             let process = next.attempt.process_incarnation.clone();
             if !keys.owns_process(&process) {
                 return Self::end(keys, entry, next, LaunchStage::Error, Code::TransportClosed);
+            }
+            if console.waiting {
+                entry.waiting_since = None;
+                next.stage = LaunchStage::WaitingTrust;
+                let _ = entry.update(next);
+                return Step::Wait;
             }
             let Some((owner, cg)) = keys.mounted_launch_owner(self.terminal, &process) else {
                 return Self::waiting_ready(keys, entry, next, now);
@@ -486,6 +533,7 @@ impl<P: LaunchPort> Driver<'_, P> {
             Step::Submit(Box::new(Candidate {
                 process, owner, placement: cg, ticket, ready, nonce, receipt,
                 definition: definition.clone(), shell: bound.shell.clone(), bound,
+                grants: if view.gate == Gate::Verified && console.authenticated { console.grants.cloned() } else { None },
             }))
         }).unwrap_or_else(|| {
             self.finish(Err(Code::TrustBlocked.into()), None);
@@ -556,7 +604,7 @@ impl<P: LaunchPort> Driver<'_, P> {
         };
         let typed = match result {
             Err(err) => record(Err(err)),
-            Ok(()) => self.sessions.with_launch_authority(self.terminal, |view, _, _, _| {
+            Ok(()) => self.sessions.with_launch_authority(self.terminal, |view, _, _, _, _| {
                 // The app lease can fail during I/O. It does not undo writer
                 // acceptance; explicit launch Cancel already changes the stage.
                 if view.generation == self.generation {
@@ -592,7 +640,7 @@ impl<P: LaunchPort> Driver<'_, P> {
         let mut event = None;
         let mut finished = None;
         let mut retired = None;
-        let keep = self.sessions.with_launch_authority(self.terminal, |view, placement, _, _| {
+        let keep = self.sessions.with_launch_authority(self.terminal, |view, placement, _, _, _| {
             let keys = self.keys();
             let _order = keys.input_owner_change();
             let mut attempts = self.registry.0.lock();
@@ -650,7 +698,10 @@ impl<P: LaunchPort> Driver<'_, P> {
                     next.attempt.owner_incarnation = owner;
                 }
                 if entry.update(next).is_err() { return false; }
-                if stage == LaunchStage::Ended { watch.ended_at = Some(now); }
+                if stage == LaunchStage::Ended {
+                    payload.revoke_askpass();
+                    watch.ended_at = Some(now);
+                }
                 event = Some((entry.snapshot.launch_seq, process, state));
             }
             if let Some(ended_at) = watch.ended_at {
@@ -730,18 +781,22 @@ impl<P: LaunchPort> InputFence<LaunchError> for Fence<'_, '_, P> {
             {
                 return Err(Code::StaleAttempt.into());
             }
-            d.sessions.with_launch_authority(d.terminal, |view, owner, cancelled, definition| {
+            d.sessions.with_launch_authority(d.terminal, |view, owner, cancelled, definition, console| {
                 if view.generation != d.generation || refused(view, cancelled) {
                     return Err(Code::TrustBlocked.into());
                 }
                 if owner != Some(c.placement) || definition != Some(&c.definition) {
                     return Err(Code::StaleAttempt.into());
                 }
-                if !eligible(view.gate) {
+                if !eligible(view.gate) || console.waiting {
                     self.waiting_trust.set(true);
                     return Err(Code::StaleAttempt.into());
                 }
-                if view.gate != c.receipt.gate || view.known_hosts_paths != c.receipt.known_hosts_paths {
+                // Agent/unlocked-key authentication need not finish before
+                // admission. If it fails during encoding, the already encoded
+                // credential-free command is still the exact fallback command.
+                let auth_fallback = view.gate == Gate::AuthFallback && c.receipt.gate == Gate::Verified && c.grants.is_none();
+                if (view.gate != c.receipt.gate && !auth_fallback) || view.known_hosts_paths != c.receipt.known_hosts_paths {
                     return Err(Code::StaleAttempt.into());
                 }
                 work()

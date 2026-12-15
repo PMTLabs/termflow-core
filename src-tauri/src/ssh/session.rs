@@ -258,6 +258,7 @@ pub enum Gate {
     Pending,
     Verified,
     NetworkError,
+    AuthFallback,
     Blocked,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,6 +360,8 @@ struct EntryState {
     definition: Option<LaunchDefinition>,
     pending: Option<Pending>,
     authenticated: bool,
+    console_needs_secret: bool,
+    console_grants: Option<Arc<super::askpass::Grants>>,
     unsaved_secret_warning: bool,
     launch: Option<LaunchState>,
     launch_seq: u64,
@@ -367,6 +370,20 @@ struct EntryState {
     target_host: Option<String>,
     learned_hostname: Option<String>,
 }
+impl EntryState {
+    fn clear_console_grants(&mut self) {
+        if let Some(grants) = self.console_grants.take() { grants.clear(); }
+    }
+}
+
+pub(super) struct ConsoleAuth<'a> {
+    pub waiting: bool,
+    pub authenticated: bool,
+    pub grants: Option<&'a Arc<super::askpass::Grants>>,
+}
+
+type LaunchAccess<'a> = (&'a SessionView, Option<u64>, bool, &'a dyn Fn(Option<&str>) -> Option<SessionView>);
+
 struct Entry {
     cwd_streams: Arc<Mutex<remote_cwd::CwdStreams>>,
     owner_receipt: Option<u64>,
@@ -391,6 +408,7 @@ impl Entry {
             state.transport.take();
             state.pending.take();
             state.authenticated = false;
+            state.clear_console_grants();
         }
         if state.view != previous {
             self.publish_locked(&mut state);
@@ -427,6 +445,7 @@ impl Entry {
         self.cancel.cancel();
         s.pending.take();
         s.authenticated = false;
+        s.clear_console_grants();
         s.transport.take();
         let refusal = s.view.state == SessionState::Error;
         let host_key = refusal.then(|| s.view.host_key.clone()).flatten();
@@ -443,6 +462,20 @@ impl Entry {
             self.publish_locked(&mut s);
         }
     }
+    fn skip_console_secret(&self, prompt_id: &str) -> Option<SessionView> {
+        let mut s = self.inner.lock();
+        if self.cancel.is_cancelled() || s.definition.is_none()
+            || s.view.prompt_id.as_deref() != Some(prompt_id)
+            || s.pending.as_ref().is_none_or(|pending| pending.kind != PromptKind::Secret)
+        {
+            return None;
+        }
+        apply_failure(&mut s, SessionError::Cancelled);
+        s.view.gate = Gate::AuthFallback;
+        self.publish_locked(&mut s);
+        Some(s.view.clone())
+    }
+
     async fn wait<T>(
         &self,
         duration: Duration,
@@ -736,6 +769,8 @@ impl SessionRegistry {
                 view,
                 pending: None,
                 authenticated: false,
+                console_needs_secret: false,
+                console_grants: None,
                 unsaved_secret_warning: false,
                 launch: None,
                 launch_seq: 0,
@@ -876,7 +911,7 @@ impl SessionRegistry {
     pub(super) fn with_launch_session<T, E>(
         &self,
         terminal_id: &str,
-        f: impl FnOnce(Option<(&SessionView, Option<u64>, bool, &dyn Fn() -> SessionView)>) -> Result<T, E>,
+        f: impl FnOnce(Option<LaunchAccess<'_>>) -> Result<T, E>,
     ) -> Result<T, E> {
         let registry = self.inner.lock();
         let Some(entry) = registry.panes.get(terminal_id) else {
@@ -884,9 +919,10 @@ impl SessionRegistry {
         };
         let view = entry.view();
         let cancelled = entry.cancel.is_cancelled();
-        let cancel = || {
+        let cancel = |prompt: Option<&str>| {
+            if let Some(prompt) = prompt { return entry.skip_console_secret(prompt); }
             entry.invalidate(Some("SSH launch cancelled".into()));
-            entry.view()
+            Some(entry.view())
         };
         f(Some((&view, entry.owner_receipt, cancelled, &cancel)))
     }
@@ -896,12 +932,18 @@ impl SessionRegistry {
     pub(super) fn with_launch_authority<T>(
         &self,
         terminal_id: &str,
-        read: impl FnOnce(&SessionView, Option<u64>, bool, Option<&LaunchDefinition>) -> T,
+        read: impl FnOnce(&SessionView, Option<u64>, bool, Option<&LaunchDefinition>, ConsoleAuth<'_>) -> T,
     ) -> Option<T> {
         let registry = self.inner.lock();
         let entry = registry.panes.get(terminal_id)?;
         let state = entry.inner.lock();
-        Some(read(&state.view, entry.owner_receipt, entry.cancel.is_cancelled(), state.definition.as_ref()))
+        let console = ConsoleAuth {
+            waiting: state.console_needs_secret && !state.authenticated
+                && matches!(state.view.state, SessionState::Connecting | SessionState::NeedsSecret),
+            authenticated: state.authenticated,
+            grants: state.console_grants.as_ref(),
+        };
+        Some(read(&state.view, entry.owner_receipt, entry.cancel.is_cancelled(), state.definition.as_ref(), console))
     }
 
     pub fn current_launch(&self, terminal_id: &str) -> Option<CurrentLaunch> {
@@ -938,6 +980,7 @@ impl SessionRegistry {
             s.pending.take();
             s.transport.take();
             s.authenticated = false;
+            s.clear_console_grants();
             s.view.state = SessionState::Disconnected;
             s.view.gate = Gate::Blocked;
             set_reason(&mut s.view, Some("ssh in the terminal ended".into()), None);
@@ -1155,6 +1198,7 @@ struct ClientHandler {
     deps: Arc<Dependencies>,
     hop: SessionHop,
     is_target: bool,
+    needs_secret: bool,
     /// The verifier's own refusal. russh reports a rejected key as a generic
     /// handshake error; the engine must finish with this cause instead.
     refusal: Arc<Mutex<Option<SessionError>>>,
@@ -1195,7 +1239,10 @@ impl client::Handler for ClientHandler {
         &mut self,
         _: client::DisconnectReason<Self::Error>,
     ) -> Result<(), Self::Error> {
-        self.entry.invalidate(Some("SSH transport closed".into()));
+        // Before authentication completes, the engine classifies the failure
+        // (including a verifier refusal or an auth-only console fallback).
+        let authenticated = self.entry.inner.lock().authenticated;
+        if authenticated { self.entry.invalidate(Some("SSH transport closed".into())); }
         Ok(())
     }
 }
@@ -1253,9 +1300,12 @@ impl ClientHandler {
         if self.entry.cancel.is_cancelled() {
             return Err(SessionError::Cancelled);
         }
-        if self.is_target {
-            self.entry.update(|s| s.view.gate = Gate::Verified);
-        }
+        self.entry.update(|s| {
+            if s.view.gate != Gate::AuthFallback && s.view.state != SessionState::Error {
+                s.console_needs_secret |= self.needs_secret;
+                if self.is_target { s.view.gate = Gate::Verified; }
+            }
+        });
         Ok(())
     }
 }
@@ -1290,7 +1340,7 @@ fn fail(entry: &Entry, error: SessionError) {
 }
 fn apply_failure(s: &mut EntryState, error: SessionError) {
     // Never relabel a security refusal from the callback as a network error.
-    if s.view.state == SessionState::Error {
+    if s.view.state == SessionState::Error || s.view.gate == Gate::AuthFallback {
         return;
     }
     s.view.state = if error == SessionError::Cancelled {
@@ -1301,6 +1351,7 @@ fn apply_failure(s: &mut EntryState, error: SessionError) {
     s.view.gate = Gate::Blocked;
     set_error_reason(&mut s.view, Some(&error));
     s.pending.take();
+    s.clear_console_grants();
     clear_prompt(&mut s.view);
 }
 async fn run_engine(entry: Arc<Entry>, deps: Arc<Dependencies>) {
@@ -1316,6 +1367,9 @@ async fn connect_engine(entry: Arc<Entry>, deps: Arc<Dependencies>) -> Result<()
         .await?;
     target.validate(&connection)?;
     entry.update(|s| {
+        if s.view.terminal_id.is_some() && definition.is_some() {
+            s.console_grants = Some(super::askpass::Grants::new(&target, &deps.home));
+        }
         s.definition = definition;
         s.view.known_hosts_paths = deps.known_hosts.path.to_str().map(|path| KnownHostsPaths {
             jump: (target.hops.len() == 2).then(|| path.into()),
@@ -1367,12 +1421,25 @@ async fn connect_engine(entry: Arc<Entry>, deps: Arc<Dependencies>) -> Result<()
             .cloned()
             .collect::<Vec<_>>()
             .into();
+        // Determine whether this key is encrypted before publishing Verified;
+        // the driver must never see Verified with an unclassified credential.
+        // Keep any identity read error until after host-key verification.
+        let identity = if hop.auth == AuthMethod::Key {
+            Some(entry.wait(Duration::from_secs(15), async {
+                let path = identity_path(&deps.home, hop.identity_file.as_ref().ok_or(SessionError::IdentityUnreadable)?);
+                tokio::task::spawn_blocking(move || super::identity::read_identity(&path))
+                    .await.map_err(|_| SessionError::IdentityUnreadable)?
+            }).await)
+        } else { None };
+        let needs_secret = hop.auth == AuthMethod::Password || identity.as_ref()
+            .is_some_and(|key| key.as_ref().is_ok_and(super::identity::Identity::needs_passphrase));
         let refusal = Arc::new(Mutex::new(None));
         let handler = ClientHandler {
             entry: entry.clone(),
             deps: deps.clone(),
             hop: hop.clone(),
             is_target: index + 1 == target.hops.len(),
+            needs_secret,
             refusal: refusal.clone(),
         };
         let mut handle = entry
@@ -1382,14 +1449,19 @@ async fn connect_engine(entry: Arc<Entry>, deps: Arc<Dependencies>) -> Result<()
                     .map_err(|_| refusal.lock().take().unwrap_or(SessionError::TransportClosed))
             })
             .await?;
-        authenticate(
-            &entry,
-            &deps,
-            hop,
-            index + 1 == target.hops.len(),
-            &mut handle,
-        )
-        .await?;
+        let auth = authenticate(&entry, &deps, hop, index + 1 == target.hops.len(), identity, &mut handle).await;
+        if let Err(error) = auth {
+            entry.update(|s| {
+                // No trust exception: even for a failed jump authentication,
+                // the console's argv still requires a known-hosts pin at both
+                // hops. A verifier refusal is never converted to fallback.
+                let fallback = s.console_grants.is_some()
+                    && matches!(s.view.state, SessionState::Connecting | SessionState::NeedsSecret);
+                apply_failure(s, error);
+                if fallback { s.view.gate = Gate::AuthFallback; }
+            });
+            return Ok(());
+        }
         handles.push(handle);
     }
     let target_host = target.hops.last().map(|hop| hop.host.clone());
@@ -1417,6 +1489,9 @@ async fn connect_engine(entry: Arc<Entry>, deps: Arc<Dependencies>) -> Result<()
         );
         clear_prompt(&mut s.view);
     });
+    if handles.iter().any(client::Handle::is_closed) || session.handle.lock().await.is_closed() {
+        entry.invalidate(Some("SSH transport closed".into()));
+    }
     if entry.view().terminal_id.is_some() {
         let entry = entry.clone();
         let session = session.clone();
@@ -1481,6 +1556,7 @@ async fn authenticate(
     deps: &Arc<Dependencies>,
     hop: &SessionHop,
     is_target: bool,
+    identity: Option<Result<super::identity::Identity, SessionError>>,
     handle: &mut client::Handle<ClientHandler>,
 ) -> Result<(), SessionError> {
     if hop.auth == AuthMethod::Agent {
@@ -1530,24 +1606,7 @@ async fn authenticate(
             SessionError::AgentUnavailable
         });
     }
-    let identity = if hop.auth == AuthMethod::Key {
-        let identity = hop
-            .identity_file
-            .as_ref()
-            .ok_or(SessionError::IdentityUnreadable)?;
-        let path = identity_path(&deps.home, identity);
-        Some(
-            entry
-                .wait(Duration::from_secs(15), async {
-                    tokio::task::spawn_blocking(move || super::identity::read_identity(&path))
-                    .await
-                    .map_err(|_| SessionError::IdentityUnreadable)?
-                })
-                .await?,
-        )
-    } else {
-        None
-    };
+    let identity = identity.transpose()?;
     let fingerprint = identity.as_ref().map(super::identity::Identity::fingerprint);
     let binding = AuthBinding::for_hop(hop, fingerprint);
     let kind = if hop.auth == AuthMethod::Password {
@@ -1669,6 +1728,13 @@ async fn authenticate(
             }
         };
         if accepted {
+            if needs_secret {
+                entry.update(|s| {
+                    if let Some(grants) = &s.console_grants {
+                        grants.accept(binding.clone(), kind, secret.clone());
+                    }
+                });
+            }
             if remember {
                 let result = async {
                     let ciphertext = cipher.seal(kind, binding.clone(), secret).await?;

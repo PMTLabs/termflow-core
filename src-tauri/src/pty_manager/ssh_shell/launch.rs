@@ -75,7 +75,7 @@ pub(crate) fn encode_launch(
     root: &HelperRoot,
     owner: ProcessIdentity,
 ) -> io::Result<EncodedLaunch> {
-    encode(shell, argv, root, owner, false, false)
+    encode(shell, argv, root, owner, false, false, &[])
 }
 
 pub(crate) fn encode_launch_with_powershell_hook(
@@ -84,7 +84,7 @@ pub(crate) fn encode_launch_with_powershell_hook(
     root: &HelperRoot,
     owner: ProcessIdentity,
 ) -> io::Result<EncodedLaunch> {
-    encode(shell, argv, root, owner, false, true)
+    encode(shell, argv, root, owner, false, true, &[])
 }
 
 /// Native POSIX OpenSSH selects ProxyCommand's interpreter using SHELL.
@@ -97,10 +97,17 @@ pub(crate) fn encode_launch_with_posix_proxy(
     root: &HelperRoot,
     owner: ProcessIdentity,
 ) -> io::Result<EncodedLaunch> {
-    if !Path::new("/usr/bin/env").is_file() || !Path::new("/bin/sh").is_file() {
+    encode_with_child_env(shell, argv, root, owner, true, false, &[])
+}
+
+pub(crate) fn encode_with_child_env(
+    shell: &str, argv: Vec<String>, root: &HelperRoot, owner: ProcessIdentity,
+    posix_proxy: bool, powershell_hook: bool, env: &[(&str, String)],
+) -> io::Result<EncodedLaunch> {
+    if posix_proxy && (!Path::new("/usr/bin/env").is_file() || !Path::new("/bin/sh").is_file()) {
         return Err(adapter_error("fixed POSIX proxy interpreter unavailable"));
     }
-    encode(shell, argv, root, owner, true, false)
+    encode(shell, argv, root, owner, posix_proxy, powershell_hook, env)
 }
 
 fn encode(
@@ -110,10 +117,11 @@ fn encode(
     owner: ProcessIdentity,
     posix_proxy: bool,
     powershell_hook: bool,
+    env: &[(&str, String)],
 ) -> io::Result<EncodedLaunch> {
     let exe = argv.first().ok_or_else(|| adapter_error("missing SSH executable"))?;
-    if argv.iter().any(|arg| arg.chars().any(char::is_control)) {
-        return Err(adapter_error("SSH argv contains a terminal control character"));
+    if argv.iter().chain(env.iter().map(|(_, value)| value)).any(|arg| arg.chars().any(char::is_control)) {
+        return Err(adapter_error("SSH argv or environment contains a terminal control character"));
     }
     let dialect = windows::dialect(shell);
     let posix = if dialect.is_none() { Some(classify(shell)?) } else { None };
@@ -129,7 +137,7 @@ fn encode(
     let result = (|| -> io::Result<String> {
         match (dialect, posix) {
             (Some(true), _) => {
-                let data = ps_payload(&launch.argv)?;
+                let data = ps_payload(&launch.argv, env)?;
                 launch.publish(root, owner, "json", &data)?;
                 let path = launch.payload.as_ref().unwrap().1.path();
                 let path = windows::literal_path(&path)?;
@@ -145,7 +153,7 @@ fn encode(
             }
             (Some(false), _) => {
                 windows::literal_path(root.path())?;
-                let (batch, intermediary) = cmd_batch(&launch.argv)?;
+                let (batch, intermediary) = cmd_batch(&launch.argv, env)?;
                 launch.intermediary = intermediary;
                 launch.publish(root, owner, "cmd", batch.as_bytes())?;
                 let path = launch.payload.as_ref().unwrap().1.path();
@@ -162,13 +170,21 @@ fn encode(
                 } else {
                     ""
                 };
-                let proxy = if posix_proxy {
-                    "/usr/bin/env SHELL=/bin/sh "
-                } else {
-                    ""
-                };
+                let mut child_env = String::new();
+                if !env.is_empty() {
+                    if matches!(paths, Paths::Msys) {
+                        child_env.push_str("MSYS2_ENV_CONV_EXCL='SSH_ASKPASS;TERMFLOW_SSH_ASKPASS_ENDPOINT' ");
+                    }
+                    for (key, value) in env {
+                        child_env.push_str(key);
+                        child_env.push('=');
+                        child_env.push_str(&quote(value));
+                        child_env.push(' ');
+                    }
+                }
+                let proxy = if posix_proxy { "/usr/bin/env SHELL=/bin/sh " } else { "" };
                 let body = format!(
-                    "builtin printf '\\033%s\\033[1G\\033[J' 8; {prefix}command {proxy}{literal}\n"
+                    "builtin printf '\\033%s\\033[1G\\033[J' 8; {prefix}{child_env}command {proxy}{literal}\n"
                 );
                 let (ext, source) = match dialect {
                     Dialect::Fish => ("fish", "\\__tfssh"),
@@ -188,6 +204,7 @@ fn encode(
                         let _ = usage.finish();
                     }
                 }
+                if !env.is_empty() { return Err(adapter_error("SSH child environment requires a private payload")); }
                 Ok(body.trim_end_matches('\n').to_owned())
             }
             _ => unreachable!("classified shell"),
@@ -278,6 +295,7 @@ pub(super) fn ps_launch_body(json_source: &str) -> String {
         $si = [System.Diagnostics.ProcessStartInfo]::new(); \
         $si.FileName = $data.exe; $si.UseShellExecute = $false; \
         $si.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath; \
+        foreach ($item in $data.env) {{ $si.EnvironmentVariables[[string]$item[0]] = [string]$item[1] }}; \
         if ($null -ne $si.PSObject.Properties['ArgumentList']) {{ \
             foreach ($arg in $data.argv) {{ $si.ArgumentList.Add([string]$arg) }} \
         }} else {{ $si.Arguments = $data.crt }}; \
@@ -286,14 +304,14 @@ pub(super) fn ps_launch_body(json_source: &str) -> String {
         finally {{ $child.Dispose() }}")
 }
 
-fn ps_payload(argv: &[String]) -> io::Result<Vec<u8>> {
+fn ps_payload(argv: &[String], env: &[(&str, String)]) -> io::Result<Vec<u8>> {
     let crt = crt_args(&argv[1..]);
     let preview = format!("{} {crt}", crt_arg(&argv[0]));
     if cfg!(windows) && preview.encode_utf16().count() >= 32767 {
         return Err(adapter_error("SSH argv exceeds the Windows native command line limit"));
     }
     serde_json::to_vec(&serde_json::json!({
-        "exe": &argv[0], "argv": &argv[1..], "crt": crt, "preview": preview,
+        "exe": &argv[0], "argv": &argv[1..], "crt": crt, "preview": preview, "env": env,
     })).map_err(io::Error::other)
 }
 
@@ -320,7 +338,7 @@ pub(crate) fn crt_arg(arg: &str) -> String {
     output
 }
 
-fn cmd_batch(argv: &[String]) -> io::Result<(String, Option<Vec<String>>)> {
+fn cmd_batch(argv: &[String], env: &[(&str, String)]) -> io::Result<(String, Option<Vec<String>>)> {
     #[cfg(windows)]
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
@@ -328,18 +346,27 @@ fn cmd_batch(argv: &[String]) -> io::Result<(String, Option<Vec<String>>)> {
     // UTF-8. Keep the batch ASCII. For Unicode, use the fixed system PS5.1
     // interpreter with inline fixed code and base64 JSON data. No chcp, policy
     // changes, script-file execution, or lossy OEM conversion.
-    let (body, intermediary) = if argv.iter().any(|arg| !arg.is_ascii()) {
+    let (body, intermediary) = if !env.is_empty() || argv.iter().any(|arg| !arg.is_ascii()) {
         #[cfg(windows)]
         {
             let ps = super::super::system_shell("powershell.exe")?;
             if !ps.is_ascii() {
                 return Err(adapter_error("SSH cmd Unicode launcher requires an ASCII system interpreter path"));
             }
-            let data = STANDARD.encode(ps_payload(argv)?);
-            let source = format!("[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{data}'))");
-            let command = ps_launch(&source).encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+            let data = STANDARD.encode(ps_payload(argv, env)?);
+            let (code, prefix, suffix) = if env.is_empty() {
+                (ps_launch(&format!("[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{data}'))")), String::new(), String::new())
+            } else {
+                // The capability stays in the private batch file, not on the
+                // PowerShell process's command line. SETLOCAL contains the
+                // path variable; remove it before building ssh's environment.
+                let code = ps_launch("[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload))");
+                (format!("$payload = [IO.File]::ReadAllLines($env:__TFSSH_BATCH)[-1]; Remove-Item Env:__TFSSH_BATCH; {code}"),
+                    "@set \"__TFSSH_BATCH=%~f0\"\r\n".into(), format!("\r\n@exit /b\r\n{data}"))
+            };
+            let command = code.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
             let arg = STANDARD.encode(command);
-            let body = format!("@{} -NoLogo -NoProfile -EncodedCommand {arg}", cmd_exe(&ps)?);
+            let body = format!("{prefix}@{} -NoLogo -NoProfile -EncodedCommand {arg}{suffix}", cmd_exe(&ps)?);
             (body, Some(vec![ps, "-NoLogo".into(), "-NoProfile".into(), "-EncodedCommand".into(), arg]))
         }
         #[cfg(not(windows))]

@@ -36,7 +36,7 @@ export interface SshLaunchNoticeProps {
   failure?: { code: string; message: string };
   retrying?: boolean;
   canCancel?: boolean;
-  onCancel(attempt: LaunchAttemptRef): void;
+  onCancel(attempt: LaunchAttemptRef, secretPromptId?: string): void;
   onReconnect(): void;
   onTrust(receipt: SshPromptReceipt): Promise<void>;
   onSecret(secret: string, remember: boolean, receipt: SshPromptReceipt): Promise<void>;
@@ -83,7 +83,8 @@ export function SshLaunchNotice(props: SshLaunchNoticeProps) {
       {reason && <div role="alert">{reason}</div>}
       {failure && !(reason && failure.code === shown?.code) && <div role="alert">{failure.message}</div>}
       {host && receipt && <SshHostKeyPrompt key={promptKey} view={currentView} onTrust={() => props.onTrust(receipt)} onCancel={cancel} />}
-      {secret && receipt && <SshSecretPrompt key={promptKey} view={currentView} onSubmit={(value, remember) => props.onSecret(value, remember, receipt)} onCancel={cancel} />}
+      {secret && receipt && <SshSecretPrompt key={promptKey} view={currentView} onSubmit={(value, remember) => props.onSecret(value, remember, receipt)}
+        onCancel={() => snapshot && props.onCancel(snapshot.attempt, receipt.promptId)} />}
     </div>}>
       {waiting && snapshot && props.canCancel !== false && !host && !secret &&
         <button type="button" className="au-btn" onClick={cancel}>Cancel</button>}

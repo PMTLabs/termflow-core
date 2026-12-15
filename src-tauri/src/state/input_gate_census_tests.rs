@@ -149,11 +149,35 @@ const RAW_SINKS: &[(&str, &str, usize, &str)] = &[
         1,
         "NON_PTY: standalone fixture executable compiled by real-shell tests, not linked into the app",
     ),
+    (
+        "core/ssh/askpass.rs",
+        "serve_one",
+        1,
+        "NON_PTY: one authenticated private askpass IPC reply, not terminal input",
+    ),
+    (
+        "core/ssh/askpass/helper.rs",
+        "run",
+        2,
+        "NON_PTY: inherited OpenSSH stdout pipe, checked and duplicated before console access",
+    ),
+    (
+        "core/ssh/askpass/helper.rs",
+        "exchange",
+        2,
+        "NON_PTY: askpass token and prompt written to the private IPC endpoint",
+    ),
+    (
+        "core/ssh/askpass/helper.rs",
+        "prompt",
+        2,
+        "NON_PTY: Unix controlling terminal output only (prompt and newline, not the answer)",
+    ),
     // The saved-launch typing turn: hosted enqueue, local writer lookup and its write,
     // all inside the fenced SSH admission (ticket + ready epoch + mounted owner).
     (
         "core/ssh/launch/drive.rs",
-        "tick",
+        "dispatch",
         3,
         "submit_ssh_input_fenced",
     ),

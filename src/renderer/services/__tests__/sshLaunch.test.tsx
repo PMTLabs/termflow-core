@@ -645,7 +645,7 @@ test('mounted notice sends exact native prompt identity and cancels the qualifie
   await act(async () => findButton('Continue').click());
   expect(api.sshSessionSubmitSecret.mock.calls).toEqual([[leaf, '', false, { generation: 1, promptId: 'target' }]]);
   await act(async () => findButton('Cancel').click());
-  expect(api.ssh.cancelTerminalLaunch.mock.calls).toEqual([[leaf, attempt]]);
+  expect(api.ssh.cancelTerminalLaunch.mock.calls).toEqual([[leaf, attempt, 'target']]);
   expect(api.ssh.launchTerminal).toHaveBeenCalledTimes(1);
   act(() => { store.dispatch(sshOwnersChanged({})); });
 });

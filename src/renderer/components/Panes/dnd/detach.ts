@@ -225,6 +225,7 @@ function collectTerminals(node: PaneNode, acc: DetachTerminal[]): void {
         ...(hasKeyboardProtocol ? { keyboardProtocol } : {}),
         ...(cwd ? { cwd } : {}),
         ...(terminalService.hasDeferredSshLaunch(node.terminalId) ? { sshLaunchDeferred: true as const } : {}),
+        ...(terminalService.isSshLaunchHeld(node.terminalId) ? { sshLaunchHeld: true as const } : {}),
       });
     } else {
       // No live process for this pane — it can't be reattached and will be
@@ -479,6 +480,7 @@ function seedKeyboardProtocol(t: DetachTerminal): void {
   if (t.win32InputMode) terminalService.markReattachedSession(t.terminalId);
   if (t.keyboardProtocol) terminalService.stashKeyboardProtocol(t.terminalId, t.keyboardProtocol);
   if (t.sshLaunchDeferred) terminalService.stashCarriedSshLaunch(t.terminalId, t.processId);
+  if (t.sshLaunchHeld) terminalService.stashHeldSshLaunch(t.terminalId, t.processId);
 }
 
 /** Target-window handler: take the stashed payload for `token` and add it as a tab. */

@@ -276,7 +276,7 @@ mod tests {
             identity_file: None,
             jump_connection_id: None,
             extra_options: vec![],
-            bookmarked: false,
+            bookmarked: false, auto_connect: false,
         }
     }
     fn seed_saved_credential(s: &mut Persisted) {

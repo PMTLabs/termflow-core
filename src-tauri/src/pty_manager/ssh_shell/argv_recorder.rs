@@ -1,6 +1,7 @@
 //! Standalone native executable compiled by the real-shell fixtures, not the app.
 //!
 //! `TF_ARGV_RECORD`: overwrite that file with this invocation's argv (JSON).
+//! `TF_ASKPASS_ENV_RECORD`: record the four askpass variables for shell-scope tests.
 //! `TF_ARGV_LOG`: append one JSON line per invocation, with the bytes of
 //! `TF_TRUST_FILE` as they were when this process started (`null` if absent).
 //! `TF_ARGV_EXEC`: then run that executable with the same argv and exit with its
@@ -31,6 +32,12 @@ fn main() {
     if let Some(record) = env::var_os("TF_ARGV_RECORD") {
         fs::write(record, &argv).unwrap();
         // Keep cmd's $T prompt epochs distinct even on a fast machine.
+        thread::sleep(Duration::from_millis(75));
+    }
+    if let Some(record) = env::var_os("TF_ASKPASS_ENV_RECORD") {
+        let values = ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "TERMFLOW_SSH_ASKPASS_ENDPOINT", "TERMFLOW_SSH_ASKPASS_TOKEN"];
+        let values = values.iter().map(|key| env::var(key).ok().map_or("null".into(), |value| json(&value))).collect::<Vec<_>>().join(",");
+        fs::write(record, format!("[{values}]")).unwrap();
         thread::sleep(Duration::from_millis(75));
     }
     if let Some(log) = env::var_os("TF_ARGV_LOG") {

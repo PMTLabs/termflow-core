@@ -286,6 +286,71 @@ fn each_shell_receives_exact_argv_not_shell_code() {
     }
 }
 
+#[test]
+fn askpass_environment_is_child_only_in_each_shell() {
+    let _gate = crate::pty_host_client::test_dirs::child_process_gate();
+    for dialect in matrix() {
+        let f = Fixture::new();
+        let spec = spec(&f, dialect, false);
+        let paths = classify(&spec.shell).unwrap().1;
+        let exe = shell_path(&recorder(&f), paths).unwrap();
+        let quote = if dialect == Dialect::Fish { fish_quote } else { sh_typed_quote };
+        child_env(&f, spec, &format!("command {}\r", quote(&exe)), exe);
+    }
+    #[cfg(windows)]
+    {
+        use super::windows_tests::{installed, ordinary, system32};
+        for (var, path) in [
+            ("TERMFLOW_TEST_PWSH", PathBuf::from(std::env::var_os("ProgramFiles").unwrap()).join(r"PowerShell\7\pwsh.exe")),
+            ("TERMFLOW_TEST_POWERSHELL", system32().join(r"WindowsPowerShell\v1.0\powershell.exe")),
+        ] {
+            let f = Fixture::new();
+            let ps = installed(var, path);
+            let spec = ordinary(&f, &ps, &["-NoProfile", "-ExecutionPolicy", "Restricted"]);
+            let exe = recorder(&f).to_str().unwrap().to_owned();
+            child_env(&f, spec, &format!("& '{}'\r", exe.replace('\'', "''")), exe);
+        }
+        let f = Fixture::new();
+        let cmd = installed("TERMFLOW_TEST_CMD", system32().join("cmd.exe"));
+        let spec = ordinary(&f, &cmd, &["/D", "/Q", "/S", "/V:ON"]);
+        let exe = recorder(&f).to_str().unwrap().to_owned();
+        child_env(&f, spec, &format!("\"{exe}\"\r"), exe);
+    }
+}
+
+fn child_env(f: &Fixture, mut spec: SpawnSpec, manual: &str, exe: String) {
+    use crate::ssh::askpass::wire::{ENDPOINT, TOKEN};
+    let record = f.0.join("askpass-env.json");
+    let env = [
+        ("SSH_ASKPASS", if cfg!(windows) { r"C:\A & B!% 'helper.exe".into() } else { "/tmp/A & B!% 'helper".into() }),
+        ("SSH_ASKPASS_REQUIRE", "force".into()),
+        (ENDPOINT, if cfg!(windows) { r"\\.\pipe\termflow-ssh-askpass.fixture".into() } else { "/tmp/private socket".into() }),
+        (TOKEN, "0123456789abcdef0123456789abcdef".into()),
+    ];
+    spec.env_remove.extend(env.iter().map(|(key, _)| (*key).into()));
+    spec.env.push(("TF_ASKPASS_ENV_RECORD".into(), record.to_str().unwrap().into()));
+    let adapter = f.instrument(&spec);
+    let mut shell = Running::start(&adapter.spec);
+    let mut prompts = Prompts::new();
+    prompts.until(&shell, |p| p.count >= 1);
+    let hook = super::super::windows::has_powershell_launcher(&adapter.spec.args);
+    let launch = super::super::launch::encode_with_child_env(&adapter.spec.shell, vec![exe], &f.root(), owner(), false, hook, &env).unwrap();
+    let before = prompts.count;
+    shell.send(std::str::from_utf8(launch.bytes()).unwrap());
+    prompts.until(&shell, |p| p.count > before);
+    let actual: Vec<Option<String>> = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(actual, env.into_iter().map(|(_, v)| Some(v)).collect::<Vec<_>>());
+    let before = prompts.count;
+    shell.send(manual);
+    prompts.until(&shell, |p| p.count > before);
+    let actual: Vec<Option<String>> = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(actual, [None, None, None, None]);
+    launch.finish_after_quiescence().unwrap();
+    shell.send("exit 0\r");
+    shell.wait_success();
+    adapter.finish_after_shell_quiescence().unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn cmd_batch_delayed_expansion_is_scoped() {

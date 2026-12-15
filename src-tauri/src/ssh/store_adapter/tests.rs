@@ -57,7 +57,7 @@ fn row(id: &str) -> crate::ssh::store::Connection {
         identity_file: None,
         jump_connection_id: None,
         extra_options: vec![],
-        bookmarked: false,
+        bookmarked: false, auto_connect: false,
         order: if id == "c-a" { 0 } else { 1 },
         last_used_at: None,
         secret: None,

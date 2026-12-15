@@ -26,6 +26,18 @@ test('create sends every input field and never an id or backend-only fields', as
   await act(async () => host.querySelector<HTMLInputElement>('input[name="bookmarked"]')!.click()); await submit(); expect(save.mock.calls).toEqual([[input]]); expect(save.mock.calls[0][0]).not.toHaveProperty('id');
 });
 test('update sends exactly the edited row id and same field set', async () => { render(true); await submit(); expect(save.mock.calls).toEqual([[{ ...input,id:'c-edited' }]]); });
+test('automatic connect at app start is off by default, saves when ticked, and unticking restores a clean draft', async () => {
+  render(true);
+  const box = host.querySelector<HTMLInputElement>('input[name="autoConnect"]')!;
+  expect(box.checked).toBe(false);
+  expect(box.closest('label')!.textContent).toBe('Connect automatically when TermFlow starts');
+  await act(async () => box.click()); await submit();
+  expect(save.mock.calls).toEqual([[{ ...input,id:'c-edited',autoConnect:true }]]);
+  const help = () => host.querySelector('#ssh-test-help')!.textContent;
+  expect(help()).toContain('Save changes before testing');
+  await act(async () => box.click());
+  expect(help()).toContain('Tests the native app channel only');
+});
 test('dirty row switch prompts and Keep editing retains the original draft', async () => {
   window.electronAPI = { ssh:{ upsertConnection:save } } as any;
   const store = configureStore({ reducer:{ ssh:sshReducer } });

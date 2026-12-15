@@ -273,6 +273,60 @@ test.each(['background', 'active', 'attach', 'closed', 'canvas', 'moved', 'cance
   expect(launchCounts()).toEqual(expected);
 });
 
+test.each(['off', 'on', 'layout', 'offloaded'] as const)('app start with automatic connect %s', async mode => {
+  const connection = saved('startup', mode === 'on' ? { autoConnect: true } : {});
+  await setup([connection]);
+  const tabId = 'startup-tab', paneId = 'startup-pane', id = 'tm-startup';
+  const launchCounts = () => ['ssh_session_open', 'ssh_terminal_launch'].map(command =>
+    ops(command).filter(call => call.args?.terminalId === id).length);
+  // A layout the user loads later is not an app start.
+  terminalService.markStartupSshPanes(mode === 'layout' ? [] : [id]);
+  await act(async () => {
+    paneIncarnations.prepare([{ paneId, leaf: id, restore: true }]);
+    store.dispatch(addTabTree({ tabId, tree: {
+      id: paneId, type: 'terminal', terminalId: id, ssh: { connectionId: connection.id, browserCollapsed: true, followCd: false, hiddenMetrics: [] },
+    } }));
+    store.dispatch(addTab({ id: tabId, title: tabId, shellType: profile.id, icon: '' }));
+    store.dispatch(setActiveTabId(tabId));
+  });
+  if (mode === 'offloaded') {
+    // Offload & Close kept this shell, with ssh still running in it: attach, never hold or relaunch.
+    window.electronAPI = { ...window.electronAPI, takeReattachPromptHook: async () => ({ promptHook: true, atPrompt: false }) };
+  }
+  const shell = await mountShell(connection.id);
+  if (mode === 'offloaded') {
+    expect(launchCounts()).toEqual([0, 0]);
+    expect(terminalService.isSshLaunchHeld(id)).toBe(false);
+    expect(store.getState().sshSession.byTerminal[id]).toMatchObject({ reattachedProcessId: shell.pc });
+    expect(store.getState().sshSession.byTerminal[id].heldProcessId).toBeUndefined();
+    return;
+  }
+  if (mode !== 'off') {
+    expect(launchCounts()).toEqual([1, 1]);
+    expect(terminalService.isSshLaunchHeld(id)).toBe(false);
+    return;
+  }
+  const owner = paneIncarnations.capture(id, paneId)!;
+  renderB(<OwnedSshLaunchNotice terminalId={id} paneId={paneId} owner={owner} processId={shell.pc} connectionId={connection.id} />);
+  await act(async () => { await Promise.resolve(); });
+  // Activating the tab again, or a launch query, must not connect it.
+  await act(async () => {
+    publishSshCanvasVisible(id, true)();
+    await terminalService.querySshLaunch(id, paneId, owner, shell.pc, connection.id, () => true);
+  });
+  expect(launchCounts()).toEqual([0, 0]);
+  expect(b.dom.textContent).toContain('Not connected.');
+  // Moving it to another window keeps it waiting there.
+  const carried = buildTabDetachPayload(tabId, tabId)!.terminals[0];
+  expect(carried.sshLaunchHeld).toBe(true);
+  expect(carried.sshLaunchDeferred).toBeUndefined();
+  const connect = [...b.dom.querySelectorAll('button')].find(button => button.textContent === 'Connect')!;
+  await act(async () => { connect.click(); connect.click(); await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(launchCounts()).toEqual([1, 1]);
+  expect(terminalService.isSshLaunchHeld(id)).toBe(false);
+  expect(b.dom.textContent).not.toContain('Not connected.');
+});
+
 test('a pane carried in but not yet mounted stays owed when it moves on (A to B to C)', async () => {
   const tabId = 'relay-tab';
   const id = 'tm-relay';

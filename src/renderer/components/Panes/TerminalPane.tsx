@@ -554,8 +554,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     if (!el) return undefined;
     const PEEK_PX = 28;
     // Require the pointer to dwell near the top for this long before revealing the
-    // header, so a quick pass-through doesn't flash it.
-    const PEEK_DELAY_MS = 350;
+    // header, so there is time to reach the terminal's top row and start selecting.
+    const PEEK_DELAY_MS = 1000;
     let timer: ReturnType<typeof setTimeout> | null = null;
     // True while a mouse button is held (e.g. dragging to select text near the
     // top). We never reveal the header mid-press, so selection isn't interrupted.

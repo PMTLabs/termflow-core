@@ -186,9 +186,10 @@ fn next_sequence() -> Result<u64, LaunchError> {
 
 // 067 uses Blocked both for a live trust wait (including the trust write
 // after the prompt clears) and for refusals. The network exception is an
-// Error session with an explicitly different gate; it is not a refusal.
+// Error session with an explicitly different gate; neither network nor
+// post-verification authentication fallback is a trust refusal.
 fn refused(view: &SessionView, cancelled: bool) -> bool {
-    cancelled || (view.gate != Gate::NetworkError
+    cancelled || (!matches!(view.gate, Gate::NetworkError | Gate::AuthFallback)
         && matches!(view.state, SessionState::Error | SessionState::Disconnected))
 }
 
@@ -196,6 +197,7 @@ fn refused(view: &SessionView, cancelled: bool) -> bool {
 pub(crate) enum Operation<'a> {
     Launch(&'a str),
     Cancel,
+    SkipSecret(&'a str),
     Query,
 }
 
@@ -293,6 +295,10 @@ impl LaunchRegistry {
                     return Err(StaleAttempt.into());
                 }
                 next.attempt = authoritative;
+                if let Operation::SkipSecret(prompt) = op {
+                    if !next.stage.waiting() { return Err(StaleAttempt.into()); }
+                    next.attempt.attempt_receipt = (&cancel_session(Some(prompt)).ok_or(StaleAttempt)?).into();
+                }
                 let cancelling = matches!(op, Operation::Cancel) && next.stage != LaunchStage::Cancelled;
                 if cancelling {
                     next.stage = LaunchStage::Cancelled;
@@ -302,7 +308,7 @@ impl LaunchRegistry {
                     }
                     entry.watcher = None;
                     retired_payload = entry.payload.take();
-                    next.attempt.attempt_receipt = (&cancel_session()).into();
+                    next.attempt.attempt_receipt = (&cancel_session(None).ok_or(StaleAttempt)?).into();
                 }
                 entry.update(next)?;
                 return Ok(entry.snapshot.clone());
