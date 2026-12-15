@@ -17,8 +17,32 @@ pub(super) fn ordinary(f: &Fixture, shell: &str, args: &[&str]) -> SpawnSpec {
         f.0.to_str(), 120, 32, false, |_| None)
 }
 
+/// What the shell printed, without window titles (`OSC 0`/`OSC 2`). cmd puts the running command
+/// line in the title and the bundled ConPTY forwards every change, so the raw stream repeats text
+/// that was printed once. A title still arriving is dropped too.
+fn printed(p: &Prompts) -> String {
+    let raw = String::from_utf8_lossy(&p.visible);
+    let mut rest = raw.as_ref();
+    let mut out = String::with_capacity(rest.len());
+    while let Some(start) = ["\x1b]0;", "\x1b]2;"].iter().filter_map(|osc| rest.find(osc)).min() {
+        out.push_str(&rest[..start]);
+        let title = &rest[start..];
+        let end = ["\x07", "\x1b\\"].iter().filter_map(|st| title.find(st).map(|i| i + st.len())).min();
+        rest = end.map_or("", |end| &title[end..]);
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn printed_text_excludes_window_titles() {
+    let mut p = Prompts::new();
+    p.visible = b"\x1b]0;cmd - echo A\x1b\\A\r\n\x1b]2;cmd\x07B\x1b]9;9;C:\\\x07\x1b]0;cmd - ech".to_vec();
+    assert_eq!(printed(&p), "A\r\nB\x1b]9;9;C:\\\x07");
+}
+
 fn visible_has(p: &Prompts, text: &str) -> bool {
-    String::from_utf8_lossy(&p.visible).contains(text)
+    printed(p).contains(text)
 }
 
 #[test]
@@ -111,7 +135,7 @@ fn cmd_prompt_and_prelude_survive() {
         let mut prompts = Prompts::new();
         prompts.until(&shell, |p| p.count >= 1 && visible_has(p, "FIXTURE_CMD> "));
         assert_eq!(prompts.count, 1);
-        let visible = String::from_utf8_lossy(&prompts.visible);
+        let visible = printed(&prompts);
         assert!(visible.find("FIXTURE_PRELUDE_RAN").unwrap() < visible.find("FIXTURE_CMD> ").unwrap());
         // Keep the real-shell fixture out of the known same-centisecond case.
         // Duplicate rejection itself is covered deterministically in ssh_shell tests.
@@ -119,7 +143,7 @@ fn cmd_prompt_and_prelude_survive() {
         shell.send("echo PRELUDE_VALUE=%TF_PRELUDE%\r");
         prompts.until(&shell, |p| p.count >= 2 && visible_has(p, "PRELUDE_VALUE=ran"));
         assert_eq!(prompts.count, 2);
-        let visible = String::from_utf8_lossy(&prompts.visible);
+        let visible = printed(&prompts);
         assert_eq!(visible.matches("FIXTURE_PRELUDE_RAN").count(), 1);
         assert_eq!(visible.matches("FIXTURE_CMD> ").count(), 2);
         shell.send("exit\r");

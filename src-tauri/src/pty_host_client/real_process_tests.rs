@@ -84,15 +84,23 @@ fn configured_build_roots(
         .map(PathBuf::from)
         .filter(|root| root.is_absolute())
         .collect();
-    // `<root>/<profile>/deps/<test>.exe`: cargo's own layout identifies the build root.
-    let deps = exe.parent();
-    if deps
-        .and_then(Path::file_name)
-        .is_some_and(|name| name == "deps")
-    {
-        if let Some(root) = deps.and_then(Path::parent).and_then(Path::parent) {
-            roots.push(root.to_path_buf());
-        }
+    // Cargo's own layout identifies the build root: `<root>/<profile>/deps/<test>.exe`, or
+    // `<root>/<profile>/build/<pkg>/<hash>/out/<test>.exe` since Cargo 1.100.
+    let named = |depth: usize, want: &str| {
+        exe.ancestors()
+            .nth(depth)
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == want)
+    };
+    let root_depth = if named(1, "deps") {
+        Some(3)
+    } else if named(1, "out") && named(4, "build") {
+        Some(6)
+    } else {
+        None
+    };
+    if let Some(root) = root_depth.and_then(|depth| exe.ancestors().nth(depth)) {
+        roots.push(root.to_path_buf());
     }
     roots
 }
@@ -485,6 +493,9 @@ fn configured_build_roots_come_from_cargo_env_and_the_test_binary_layout() {
     );
     // Unset, empty or relative values add nothing; an exe outside cargo's layout adds nothing.
     let none = |_: &str| None;
+    let per_unit = base.join("ws/debug/build/app/0123/out/app_lib-0.exe");
+    assert_eq!(configured_build_roots(none, &per_unit), vec![base.join("ws")]);
+    assert!(configured_build_roots(none, &base.join("ws/out/tool.exe")).is_empty());
     assert!(configured_build_roots(none, &base.join("tool.exe")).is_empty());
     let odd = |name: &str| match name {
         "CARGO_TARGET_DIR" => Some(std::ffi::OsString::new()),
