@@ -193,8 +193,8 @@ mod console {
         let restore = Restore(fd, old);
         tty.write_all(safe_prompt(text).as_bytes())?;
         let answer = (|| {
-            let mut answer = Zeroizing::new(Vec::with_capacity(wire::MAX_ANSWER));
-            let mut byte = Zeroizing::new([0]);
+            let mut answer = Zeroizing::new(Vec::<u8>::with_capacity(wire::MAX_ANSWER));
+            let mut byte = Zeroizing::new([0u8]);
             loop {
                 tty.read_exact(&mut *byte)?;
                 match byte[0] {
