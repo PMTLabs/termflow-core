@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Tauri merges this file into the generated TermFlow.app Info.plist (macOS only).
+     Without NSLocalNetworkUsageDescription macOS can deny LAN access silently
+     instead of showing the Local Network prompt. TermFlow does not use Bonjour,
+     so NSBonjourServices is deliberately absent. -->
+<plist version="1.0">
+<dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>TermFlow connects to machines on your local network, such as SSH hosts.</string>
+</dict>
+</plist>

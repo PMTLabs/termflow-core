@@ -10,4 +10,5 @@
 <key>CFBundleVersion</key><string>@VERSION@</string>
 <key>CFBundleShortVersionString</key><string>@VERSION@</string>
 <key>LSUIElement</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>TermFlow connects to machines on your local network, such as SSH hosts.</string>
 </dict></plist>

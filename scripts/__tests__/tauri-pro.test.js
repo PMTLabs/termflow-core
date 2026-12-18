@@ -106,3 +106,32 @@ test('all package Pro invocations pass through the wrapper', () => {
   for (const [, value] of invocations) expect(value).toContain('node scripts/tauri-pro.mjs');
   expect(readFileSync(resolve(root, 'publish-macos.sh'), 'utf8')).toContain('bun run publish:tauri:pro');
 });
+
+function shouldSign(args, target, env = {}) {
+  const code = `import { shouldSignMacBundle } from './scripts/tauri-pro.mjs';
+    console.log(JSON.stringify(shouldSignMacBundle(...JSON.parse(process.argv[1]))));`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code, JSON.stringify([args, target, env])], { cwd: root, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+test('only macOS bundle builds are signed as a whole bundle, unless publish skips it', () => {
+  expect(shouldSign(baseArgs, 'aarch64-apple-darwin')).toBe(true);
+  expect(shouldSign([...baseArgs, '--no-bundle'], 'aarch64-apple-darwin')).toBe(false);
+  expect(shouldSign(baseArgs, 'aarch64-apple-darwin', { TERMFLOW_MACOS_SIGN_SKIP: '1' })).toBe(false);
+  expect(shouldSign(baseArgs, 'x86_64-pc-windows-msvc')).toBe(false);
+  expect(shouldSign(['dev', '--config', proPath], 'aarch64-apple-darwin')).toBe(false);
+  expect(shouldSign([...baseArgs, '--', '--no-bundle'], 'aarch64-apple-darwin')).toBe(true);
+});
+
+test('app and TermFlow Host Info.plist both declare a Local Network usage description', () => {
+  for (const path of ['src-tauri/Info.plist', 'src-tauri/pty-host/macos/Info.plist']) {
+    expect(readFileSync(resolve(root, path), 'utf8')).toMatch(/<key>NSLocalNetworkUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
+  }
+});
+
+test('publish signs through the shared bundle signer with a timestamp', () => {
+  const publish = readFileSync(resolve(root, 'publish-macos.sh'), 'utf8');
+  expect(publish).toContain('TERMFLOW_MACOS_SIGN_SKIP=1 bun run publish:tauri:pro');
+  expect(publish).toMatch(/TERMFLOW_MACOS_SIGN_TIMESTAMP=1[\s\\]*"\$SCRIPT_DIR\/scripts\/macos-sign-app\.sh" "\$APP_BUNDLE"/);
+});

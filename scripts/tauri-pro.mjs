@@ -2,10 +2,10 @@
 // merges objects recursively but replaces arrays; the overlay supplies the
 // complete macOS externalBin list.
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { hostTarget, runTauri, targetFor } from './stage-sidecars.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cargoTargetDirectory, hostTarget, releaseDirFor, runTauri, targetFor } from './stage-sidecars.mjs';
 
 export { targetFor };
 
@@ -37,13 +37,44 @@ function validateHelper(target) {
   if (check.status !== 0) throw new Error(`Helper missing required architectures: ${arches.join(', ')}`);
 }
 
+/** Whether a finished `build` left a macOS .app to sign as a whole bundle. */
+export function shouldSignMacBundle(args, target, env) {
+  const end = args.indexOf('--');
+  const opts = end < 0 ? args : args.slice(0, end);
+  return args[0] === 'build' && target.endsWith('-apple-darwin') &&
+    !opts.includes('--no-bundle') && env.TERMFLOW_MACOS_SIGN_SKIP !== '1';
+}
+
+/** Tauri leaves only the linker's ad-hoc signature (Info.plist not bound), which
+ * macOS privacy (Local Network, ...) cannot attach a grant to. Sign each built
+ * .app as a whole; scripts/macos-sign-app.sh picks the identity. */
+function signMacBundles(args, target) {
+  const rootDir = fileURLToPath(new URL('..', import.meta.url));
+  const dir = join(releaseDirFor(args, target, cargoTargetDirectory(rootDir)), 'bundle', 'macos');
+  const apps = existsSync(dir) ? readdirSync(dir).filter(name => name.endsWith('.app')) : [];
+  if (apps.length === 0) throw new Error(`No .app bundle to sign in ${dir}`);
+  for (const app of apps) {
+    const sign = spawnSync('bash', [join(rootDir, 'scripts', 'macos-sign-app.sh'), join(dir, app)], { stdio: 'inherit' });
+    if (sign.status !== 0) throw new Error(`Signing failed: ${join(dir, app)}`);
+  }
+}
+
 function main() {
   const args = process.argv.slice(2);
   const target = targetFor(args, process.env, hostTarget);
   const forwarded = proArgs(args, target);
   if (target.endsWith('-apple-darwin')) validateHelper(target);
   // Stages every sidecar beside the built app afterwards (see stage-sidecars.mjs).
-  process.exit(runTauri(forwarded, target));
+  const status = runTauri(forwarded, target);
+  if (status === 0 && shouldSignMacBundle(forwarded, target, process.env)) {
+    try {
+      signMacBundles(forwarded, target);
+    } catch (e) {
+      console.error(String(e.message ?? e));
+      process.exit(1);
+    }
+  }
+  process.exit(status);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

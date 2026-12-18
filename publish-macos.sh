@@ -155,7 +155,9 @@ echo ""
 # Full `tauri build` (via publish:tauri:pro) so Tauri emits the .app bundle;
 # build:sidecars:pro stages the mac fabric + pty-host sidecars first.
 echo "=== Stage 1: bun run publish:tauri:pro ==="
-bun run publish:tauri:pro
+# Stage 3 signs with the Developer ID once the keychain is unlocked; skip the
+# build's own bundle signing (scripts/macos-sign-app.sh via tauri-pro.mjs).
+TERMFLOW_MACOS_SIGN_SKIP=1 bun run publish:tauri:pro
 [ -d "$APP_BUNDLE" ] || { echo "❌ app bundle not found: $APP_BUNDLE" >&2; exit 1; }
 # The pty-host sidecar MUST be inside the bundle or the installed app can't hot-swap.
 [ -x "$APP_BUNDLE/Contents/Helpers/TermFlow Host.app/Contents/MacOS/termflow-pty-host" ] \
@@ -182,18 +184,8 @@ fi
 
 # ─── Stage 3: sign existing code inside-out (never --deep) ───────────────────
 echo "=== Stage 3: sign sidecars, helper, then outer app ==="
-while IFS= read -r -d '' nested; do
-  [ "$nested" != "$APP_BUNDLE/Contents/MacOS/$MAIN_EXE" ] || continue
-  if file -b "$nested" | grep -q 'Mach-O'; then
-    codesign --force --options runtime --timestamp --sign "$SIGN_APP_IDENTITY" \
-      --entitlements "$APP_ENTITLEMENTS" "$nested"
-  fi
-done < <(find "$APP_BUNDLE/Contents/MacOS" -type f -print0)
-codesign --force --options runtime --timestamp --sign "$SIGN_APP_IDENTITY" \
-  --identifier "$HOST_ID" --entitlements "$HOST_ENTITLEMENTS" \
-  "$APP_BUNDLE/Contents/Helpers/TermFlow Host.app"
-codesign --force --options runtime --timestamp --sign "$SIGN_APP_IDENTITY" \
-  --entitlements "$APP_ENTITLEMENTS" "$APP_BUNDLE"
+TERMFLOW_MACOS_SIGN_IDENTITY="$SIGN_APP_IDENTITY" TERMFLOW_MACOS_SIGN_TIMESTAMP=1 \
+  "$SCRIPT_DIR/scripts/macos-sign-app.sh" "$APP_BUNDLE"
 TARGET_ARCH="$(lipo -archs "$APP_BUNDLE/Contents/MacOS/$MAIN_EXE")"
 
 # ─── Stage 4: vpk signs UpdateMac + outer app, notarizes, staples, builds .pkg ─

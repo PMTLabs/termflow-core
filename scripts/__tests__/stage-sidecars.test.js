@@ -123,6 +123,6 @@ test('every build and publish script goes through the stager', () => {
   // tauri-pro's main must hand the build to runTauri, not spawn the CLI itself.
   const pro = readFileSync(join(root, 'scripts', 'tauri-pro.mjs'), 'utf8').replace(/\/\/.*$/gm, '');
   const main = pro.slice(pro.indexOf('function main()'), pro.indexOf('if (process.argv[1]'));
-  expect(main).toMatch(/process\.exit\(runTauri\(forwarded, target\)\);/);
+  expect(main).toMatch(/const status = runTauri\(forwarded, target\);[\s\S]*process\.exit\(status\);/);
   expect(main).not.toMatch(/spawnSync|tauri\.js/);
 });
