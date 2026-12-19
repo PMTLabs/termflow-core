@@ -145,6 +145,8 @@ export class SixelGraphicsController {
     const term = this.term;
     const buf = term?.buffer?.active;
     if (!buf) return;
+    // Plan 074 (Neon r1 #2): sync live marker rows before ED 2 / ED 3 matching.
+    this.overlay.refreshLiveCoords();
     const activeKind: OverlayBufferKind = buf.type === 'alternate' ? 'alternate' : 'normal';
     let removed: number[] = [];
     if (mode === 2) {

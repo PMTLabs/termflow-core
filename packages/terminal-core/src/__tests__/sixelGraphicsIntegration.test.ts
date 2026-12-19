@@ -130,10 +130,23 @@ describe('Sixel integration & cache gating (Plan 074)', () => {
     expect(term.csiHandlers['c']([])).toBe(true);
     expect(rawWrite).not.toHaveBeenCalled();
 
-    // XTSMGRAPHICS Pi=1 returns 1024 registers when enabled & owned
+    // XTSMGRAPHICS Pi=1 returns 1024 registers; Pi=2 returns geometry clamped to 8192
     entry.kittyOwnerMounted = true;
     expect(term.csiHandlers['?S']([1, 1, 0])).toBe(true);
     expect(rawWrite).toHaveBeenCalledWith('proc-1', '\x1b[?1;0;1024S');
+    rawWrite.mockClear();
+    expect(term.csiHandlers['?S']([2, 1, 0])).toBe(true);
+    expect(rawWrite).toHaveBeenCalledWith('proc-1', expect.stringMatching(/^\x1b\[\?2;0;\d+;\d+S$/));
+
+    // Engine-wired CSI 2 J / CSI 3 J / ESC c reset hooks
+    const edSpy = jest.spyOn(entry.sixelGraphics!, 'handleEd');
+    const resetSpy = jest.spyOn(entry.sixelGraphics!, 'reset');
+    term.csiHandlers['J']([2]);
+    term.csiHandlers['J']([3]);
+    expect(edSpy).toHaveBeenCalledWith(2);
+    expect(edSpy).toHaveBeenCalledWith(3);
+    term.escHandlers['c']();
+    expect(resetSpy).toHaveBeenCalledTimes(1);
 
     // DECSDM ?80h / ?80l / DECSTR toggles scrollingDisabled
     term.csiHandlers['?h']([80]);

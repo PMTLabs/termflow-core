@@ -60,6 +60,13 @@ describe('settingsDirty', () => {
     expect(isCategoryDirty('terminal', { ...base, kittyGraphics: false }, snap)).toBe(true);
   });
 
+  it('terminal tracks sixelGraphics dirty state (Plan 074)', () => {
+    const snap = snapshotCategory('terminal', base);
+    expect(snap.kind === 'terminal' && snap.sixelGraphics).toBe(true);
+    expect(isCategoryDirty('terminal', base, snap)).toBe(false);
+    expect(isCategoryDirty('terminal', { ...base, sixelGraphics: false }, snap)).toBe(true);
+  });
+
   it('terminal clean vs dirty', () => {
     const snap = snapshotCategory('terminal', base);
     expect(isCategoryDirty('terminal', base, snap)).toBe(false);

@@ -1,4 +1,4 @@
-import settingsReducer, { setCloseTabOnProcessExit, setSmartCtrlC, setKittyGraphics, setDefaultEditor, setTabSizingMode, setFixedTabWidth, setActivateTabOnApiCreate, setColorSchema, setCommandSuggestions, setAgentColorScheme, removeAgentColorScheme, setAgentColorSchemes, setCustomKeybinding, resetCustomKeybinding, setCustomKeybindings, setLaunchAtLogin, setExemptLoopbackFromProxy, setCanvasWheelMode, setCanvasBusyCue, setTabRunningCue, setSnippets, addSnippet, updateSnippet, removeSnippet, renameSnippetFolder, recordSnippetUse, setSnippetsSortMode, isValidSnippet, Snippet } from '../settingsSlice';
+import settingsReducer, { setCloseTabOnProcessExit, setSmartCtrlC, setKittyGraphics, setSixelGraphics, setDefaultEditor, setTabSizingMode, setFixedTabWidth, setActivateTabOnApiCreate, setColorSchema, setCommandSuggestions, setAgentColorScheme, removeAgentColorScheme, setAgentColorSchemes, setCustomKeybinding, resetCustomKeybinding, setCustomKeybindings, setLaunchAtLogin, setExemptLoopbackFromProxy, setCanvasWheelMode, setCanvasBusyCue, setTabRunningCue, setSnippets, addSnippet, updateSnippet, removeSnippet, renameSnippetFolder, recordSnippetUse, setSnippetsSortMode, isValidSnippet, Snippet } from '../settingsSlice';
 
 describe('settingsSlice closeTabOnProcessExit', () => {
   beforeAll(() => {
@@ -662,6 +662,64 @@ describe('settingsSlice kittyGraphics (Plan 073 / F9 / F16)', () => {
     } finally {
       ctrl.dispose();
       terminalCache.delete('__test-kitty-push__');
+    }
+  });
+});
+
+describe('settingsSlice sixelGraphics (Plan 074)', () => {
+  beforeEach(() => {
+    (global as any).window = (global as any).window || {};
+  });
+
+  afterEach(() => {
+    if ((global as any).window) delete (global as any).window.electronAPI;
+  });
+
+  it('defaults to true', () => {
+    const state = settingsReducer(undefined, { type: '@@INIT' } as any);
+    expect(state.sixelGraphics).toBe(true);
+  });
+
+  it('updates state, persists via setConfigValue, clears Sixel, and keeps windowOptions when Kitty is still on', () => {
+    const { terminalCache, KittyGraphicsController, SixelGraphicsController } = require('@termflow/terminal-core');
+    const kitty = new KittyGraphicsController({ enabled: true });
+    const sixel = new SixelGraphicsController({ enabled: true, encodeUrl: () => 'blob:sixel-settings' });
+    const fakeTerm = {
+      cols: 40,
+      rows: 10,
+      buffer: { active: { type: 'normal', baseY: 0, cursorY: 0, cursorX: 0, viewportY: 0, length: 10, getLine: () => undefined } },
+      registerMarker: () => ({ line: 0, dispose: () => {}, onDispose: () => ({ dispose: () => {} }) }),
+      element: null,
+    };
+    sixel.attach(fakeTerm);
+    sixel.handleDcs('"1;1;10;20#1@', [0, 1, 0]);
+    terminalCache.set('__test-sixel-push__', {
+      kittyGraphics: kitty,
+      sixelGraphics: sixel,
+      terminal: { options: { windowOptions: { getWinSizePixels: true, getCellSizePixels: true } } },
+      isMirror: false,
+      kittyOwnerMounted: true,
+    });
+    const setConfigValue = jest.fn();
+    (global as any).window.electronAPI = { setConfigValue };
+
+    try {
+      expect(sixel.imageCount).toBe(1);
+      const state = settingsReducer(undefined, setSixelGraphics(false));
+      expect(state.sixelGraphics).toBe(false);
+      expect(setConfigValue).toHaveBeenCalledWith('sixelGraphics', false);
+      expect(sixel.isEnabled).toBe(false);
+      expect(sixel.imageCount).toBe(0);
+      expect(sixel.placementCount).toBe(0);
+      // Kitty is still enabled, so CSI 14t/16t windowOptions MUST remain enabled.
+      expect(terminalCache.get('__test-sixel-push__').terminal.options.windowOptions).toEqual({
+        getWinSizePixels: true,
+        getCellSizePixels: true,
+      });
+    } finally {
+      kitty.dispose();
+      sixel.dispose();
+      terminalCache.delete('__test-sixel-push__');
     }
   });
 });

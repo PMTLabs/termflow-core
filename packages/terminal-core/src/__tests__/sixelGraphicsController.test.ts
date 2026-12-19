@@ -111,6 +111,37 @@ describe('SixelGraphicsController (Plan 074)', () => {
     cleanup();
   });
 
+  test('syncs marker-shifted anchorRow before overlap check and ED2/ED3 purge (Neon r1 #2)', () => {
+    const markers: Array<{ line: number; dispose: jest.Mock; onDispose: jest.Mock }> = [];
+    const { term, buf, cleanup } = makeFakeTerm({ baseY: 1000, cursorY: 23 });
+    term.registerMarker = jest.fn(() => {
+      const m = { line: buf.baseY + buf.cursorY, dispose: jest.fn(), onDispose: jest.fn() };
+      markers.push(m);
+      return m;
+    });
+    const ctrl = new SixelGraphicsController({ enabled: true, encodeUrl: () => 'blob:shift' });
+    ctrl.attach(term);
+
+    // Image 1 placed at row 1023
+    ctrl.handleDcs('"1;1;10;20#1@', [0, 1, 0]);
+    // Simulate full scrollback scrolling Image 1 up by 5 rows (live marker.line = 1018)
+    markers[0].line = 1018;
+    // Image 2 placed at row 1023 MUST NOT evict Image 1
+    ctrl.handleDcs('"1;1;10;20#1@', [0, 1, 0]);
+    expect(ctrl.placementCount).toBe(2);
+
+    // Now move baseY to 1020 so Image 1 (1018) is in scrollback and Image 2 (1023) is in viewport
+    buf.baseY = 1020;
+    ctrl.handleEd(2); // purges Image 2 (1023 >= 1020), keeps Image 1 (1018 < 1020)
+    expect(ctrl.placementCount).toBe(1);
+
+    ctrl.handleEd(3); // purges Image 1 (1018 < 1020)
+    expect(ctrl.placementCount).toBe(0);
+    expect(ctrl.imageCount).toBe(0);
+    ctrl.dispose();
+    cleanup();
+  });
+
   test('handleEd(2) purges active viewport placements; handleEd(3) purges scrollback', () => {
     const { term, buf, cleanup } = makeFakeTerm({ baseY: 10, cursorY: 0 });
     const ctrl = new SixelGraphicsController({ enabled: true, encodeUrl: () => 'blob:ed' });

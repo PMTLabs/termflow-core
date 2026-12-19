@@ -1,3 +1,4 @@
+import * as zlib from 'zlib';
 import {
   decodeSixel,
   hlsToRgb,
@@ -6,6 +7,17 @@ import {
   SIXEL_COLOR_REGISTERS,
   SIXEL_MAX_DIMENSION_PX,
 } from '../sixelGraphics';
+
+function crc32Bytes(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
 
 describe('sixelGraphics palette & decoder (Plan 074)', () => {
   test('pctRgbToRgb scales 0..100 and clamps out-of-range values', () => {
@@ -124,13 +136,65 @@ describe('sixelGraphics palette & decoder (Plan 074)', () => {
     }
   });
 
-  test('rgbaToPngBytes emits a valid PNG header, IHDR, IDAT, and IEND', () => {
-    const rgba = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255]);
-    const png = rgbaToPngBytes(rgba, 2, 1);
+  test('rgbaToPngBytes emits valid multi-block (>65535B) PNG with valid CRCs and zlib payload', () => {
+    const w = 200;
+    const h = 100; // 200 * 100 * 4 = 80,000 bytes + 100 filter bytes > 65,535 stored block limit
+    const rgba = new Uint8Array(w * h * 4);
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] = (i >> 2) & 0xff;
+      rgba[i + 1] = 123;
+      rgba[i + 2] = 45;
+      rgba[i + 3] = 255;
+    }
+    const png = Buffer.from(rgbaToPngBytes(rgba, w, h));
     expect(Array.from(png.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-    const text = Buffer.from(png).toString('latin1');
-    expect(text).toContain('IHDR');
-    expect(text).toContain('IDAT');
-    expect(text).toContain('IEND');
+
+    const idatParts: Buffer[] = [];
+    const seen: string[] = [];
+    let off = 8;
+    while (off < png.length) {
+      const len = png.readUInt32BE(off);
+      const typeBuf = png.subarray(off + 4, off + 8);
+      const type = typeBuf.toString('ascii');
+      const data = png.subarray(off + 8, off + 8 + len);
+      const expectedCrc = png.readUInt32BE(off + 8 + len);
+      expect(crc32Bytes(Buffer.concat([typeBuf, data]))).toBe(expectedCrc);
+      seen.push(type);
+      if (type === 'IDAT') idatParts.push(data);
+      off += 12 + len;
+    }
+    expect(seen).toEqual(['IHDR', 'IDAT', 'IEND']);
+
+    const raw = zlib.inflateSync(Buffer.concat(idatParts));
+    expect(raw.length).toBe(h * (1 + w * 4));
+    expect(raw[0]).toBe(0);
+    expect(Array.from(raw.subarray(1, 5))).toEqual([0, 123, 45, 255]);
+    expect(Array.from(raw.subarray(raw.length - 4))).toEqual([((w * h - 1) & 0xff), 123, 45, 255]);
+  });
+
+  test('ensureCapacity never shrinks canvas when 1.5x headroom exceeds 32 MiB (Neon r1 #1)', () => {
+    // 2 bands wide=3000 (28.8 MB at 2400px tall — trigger growth past 14.2 MiB without raster attrs).
+    // Draw a wide row (3000px) with red at y=0, skip down to y=1300 (3000*1301*4 = 15.6 MiB),
+    // then draw 1px at x=0 on y=1306 (1.5x both axes would be 4500*1959*4 = 35.3 MiB > 32 MiB).
+    const payload =
+      '#1;2;100;0;0!3000@' +
+      '-'.repeat(217) + // y = 1302
+      '~' +             // triggers ensureCapacity(1, 1308)
+      '-~';             // triggers ensureCapacity(1, 1314)
+    const res = decodeSixel([0, 1, 0], payload);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.image.width).toBe(3000);
+    expect(res.image.height).toBe(1314);
+    // Earlier column 2999 on row 0 MUST still be intact red (never wiped by shrink to width=1)
+    const px = 2999 * 4;
+    expect(Array.from(res.image.rgba.subarray(px, px + 4))).toEqual([255, 0, 0, 255]);
+  });
+
+  test('bare # without register parameter defaults activeColor to 0 (Neon r1 #6)', () => {
+    const res = decodeSixel([0, 1, 0], '#0;2;0;0;100#1;2;100;0;0#@');
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(Array.from(res.image.rgba.subarray(0, 4))).toEqual([0, 0, 255, 255]);
   });
 });

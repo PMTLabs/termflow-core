@@ -77,11 +77,39 @@ describe('SixelImageStore (Plan 074)', () => {
     expect(store.totalBytes).toBe(800);
   });
 
-  test('removePlacementByKey cleans up orphaned image', () => {
-    const store = new SixelImageStore();
-    const a = store.addImageAndPlacement(10, 10, 'blob:1', 250, basePlacement());
-    expect(store.removePlacementByKey(a.placement.key)).toBe(true);
-    expect(store.imageCount).toBe(0);
-    expect(store.totalBytes).toBe(0);
+  test('removePlacementByKey cleans up orphaned image and revokes blob URLs across all paths', () => {
+    const origRevoke = URL.revokeObjectURL;
+    const revokeSpy = jest.fn();
+    (URL as any).revokeObjectURL = revokeSpy;
+    try {
+      const store = new SixelImageStore({ maxImages: 2, maxTotalBytes: 10000, maxPlacements: 10 });
+      const a = store.addImageAndPlacement(10, 10, 'blob:1', 250, basePlacement({ anchorRow: 0 }));
+      expect(store.removePlacementByKey(a.placement.key)).toBe(true);
+      expect(store.imageCount).toBe(0);
+      expect(store.totalBytes).toBe(0);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:1');
+
+      // Overlap eviction revokes
+      store.addImageAndPlacement(10, 10, 'blob:ov1', 200, basePlacement({ anchorRow: 2 }));
+      store.addImageAndPlacement(10, 10, 'blob:ov2', 200, basePlacement({ anchorRow: 2 }));
+      expect(revokeSpy).toHaveBeenCalledWith('blob:ov1');
+
+      // LRU eviction revokes
+      store.addImageAndPlacement(10, 10, 'blob:lru1', 200, basePlacement({ anchorRow: 10 }));
+      store.addImageAndPlacement(10, 10, 'blob:lru2', 200, basePlacement({ anchorRow: 20 }));
+      expect(revokeSpy).toHaveBeenCalledWith('blob:ov2');
+
+      // purgeBuffer revokes
+      store.addImageAndPlacement(10, 10, 'blob:alt', 200, basePlacement({ buffer: 'alternate', anchorRow: 0 }));
+      store.purgeBuffer('alternate');
+      expect(revokeSpy).toHaveBeenCalledWith('blob:alt');
+
+      // reset revokes remaining
+      store.reset();
+      expect(revokeSpy).toHaveBeenCalledWith('blob:lru1');
+      expect(revokeSpy).toHaveBeenCalledWith('blob:lru2');
+    } finally {
+      (URL as any).revokeObjectURL = origRevoke;
+    }
   });
 });

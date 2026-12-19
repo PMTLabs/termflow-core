@@ -80,22 +80,32 @@ export function decodeSixel(
   const ensureCapacity = (reqW: number, reqH: number): string | null => {
     if (reqW <= canvasW && reqH <= canvasH) return null;
 
-    // Grow with mild headroom while clamping strictly to limits before allocation.
-    const targetW = Math.min(
-      SIXEL_MAX_DIMENSION_PX,
-      Math.max(reqW, canvasW === 0 ? reqW : Math.ceil(canvasW * 1.5)),
-    );
-    const targetH = Math.min(
-      SIXEL_MAX_DIMENSION_PX,
-      Math.max(reqH, canvasH === 0 ? reqH : Math.ceil(canvasH * 1.5)),
-    );
-    // If headroom growth would breach the byte budget, retry exact required size.
-    const growErr = validateDims(targetW, targetH);
-    const nextW = growErr ? reqW : targetW;
-    const nextH = growErr ? reqH : targetH;
+    // Never shrink either axis (Plan 074 Neon r1 #1): preserve existing canvas pixels.
+    const minW = Math.max(canvasW, reqW);
+    const minH = Math.max(canvasH, reqH);
+    const minErr = validateDims(minW, minH);
+    if (minErr) return minErr;
 
-    const exactErr = validateDims(nextW, nextH);
-    if (exactErr) return exactErr;
+    // Apply 1.5x headroom ONLY to the axis that actually needs growth, capped by
+    // remaining byte budget so growing one axis never blows past 32 MiB.
+    let nextW = minW;
+    let nextH = minH;
+    if (reqW > canvasW && canvasW > 0) {
+      const maxWForBytes = Math.floor(SIXEL_MAX_DECODED_IMAGE_BYTES / (4 * nextH));
+      const desiredW = Math.min(SIXEL_MAX_DIMENSION_PX, Math.ceil(canvasW * 1.5), maxWForBytes);
+      if (desiredW >= minW) nextW = desiredW;
+    }
+    if (reqH > canvasH && canvasH > 0) {
+      const maxHForBytes = Math.floor(SIXEL_MAX_DECODED_IMAGE_BYTES / (4 * nextW));
+      const desiredH = Math.min(SIXEL_MAX_DIMENSION_PX, Math.ceil(canvasH * 1.5), maxHForBytes);
+      if (desiredH >= minH) nextH = desiredH;
+    }
+
+    const nextErr = validateDims(nextW, nextH);
+    if (nextErr) {
+      nextW = minW;
+      nextH = minH;
+    }
 
     const nextBuf = new Uint8Array(nextW * nextH * 4);
     if (canvasW > 0 && canvasH > 0) {
@@ -259,7 +269,10 @@ export function decodeSixel(
       case 0x23 /* # color select / define */: {
         const parsed = parseSemicolonParams(i + 1);
         i = parsed.nextIdx;
-        if (parsed.values.length === 0) break;
+        if (parsed.values.length === 0) {
+          activeColor = 0;
+          break;
+        }
         const reg = parsed.values[0];
         if (reg >= 0 && reg < SIXEL_COLOR_REGISTERS) {
           activeColor = reg;

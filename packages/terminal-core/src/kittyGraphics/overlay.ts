@@ -370,7 +370,16 @@ export class KittyImageOverlay {
     for (const entry of this.anchors.values()) {
       const placement = this.getPlacement(entry.placementKey);
       const image = placement ? this.getImage(placement.imageId) : undefined;
-      if (!placement || !image || placement.buffer !== activeKind) continue;
+      if (!placement || !image) continue;
+      // Plan 074 (Neon r1 #2): sync anchorRow for non-active-buffer entries too
+      // so ED 3 during alt-screen sees live normal-buffer row positions.
+      if (placement.buffer !== activeKind) {
+        if (entry.marker && entry.marker.line >= 0) {
+          placement.anchorRow = entry.marker.line;
+          entry.lastLine = entry.marker.line;
+        }
+        continue;
+      }
 
       if (entry.marker && entry.marker.line >= 0) {
         if (entry.marker.line !== entry.cachedAtLine) {
@@ -380,6 +389,7 @@ export class KittyImageOverlay {
         entry.lastLine = entry.marker.line;
       }
       const absRow = entry.marker && entry.marker.line >= 0 ? entry.marker.line : entry.lastLine;
+      placement.anchorRow = absRow;
       placement.viewportRow1 = absRow - baseY + 1;
       placement.viewportCol1 = placement.anchorCol + 1;
       const dims = computeDisplayCells(
@@ -485,6 +495,7 @@ export class KittyImageOverlay {
         entry.cachedAtLine = entry.marker.line;
       }
       entry.lastLine = absRow;
+      placement.anchorRow = absRow;
       const vpRow0 = absRow - viewportY;
       // Plan 073 (N1): keep placement's 1-based active-screen row relative to `buf.baseY`
       // so scrolling up in scrollback never shifts `a=d` coordinates.

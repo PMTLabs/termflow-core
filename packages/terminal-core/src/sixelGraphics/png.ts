@@ -129,12 +129,10 @@ export function rgbaToPngBytes(rgba: Uint8Array, width: number, height: number):
   return png;
 }
 
-/** Create a `blob:` URL (with safe data-URL fallback only if `URL.createObjectURL` is unavailable). */
+/** Create a `blob:` URL without copying the owned PNG buffer (returns `''` if Blob/URL APIs are unavailable). */
 export function pngBytesToObjectUrl(png: Uint8Array): string {
   if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob !== 'undefined') {
-    const copy = new Uint8Array(png.length);
-    copy.set(png);
-    return URL.createObjectURL(new Blob([copy], { type: 'image/png' }));
+    return URL.createObjectURL(new Blob([png as unknown as BlobPart], { type: 'image/png' }));
   }
   return '';
 }
