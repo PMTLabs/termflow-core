@@ -915,6 +915,29 @@ mod quit_teardown_wiring_tests {
         );
     }
 
+    /// The third quit path: an OS-initiated quit (macOS Cmd+Q, the app menu's Quit, the Dock's
+    /// Quit) reaches the app as `ExitRequested { code: None }`, not as a window event and not
+    /// through the tray, so neither of the guards above sees it. Left alone it goes straight to
+    /// `Exit`, which stops the sidecars but never releases the pty-hosts - the shells live on
+    /// as "Stop Running in Background" in the Dock. It must be held and sent through
+    /// `flush_then_exit`, whose own `app.exit(0)` returns here with `code: Some(0)`.
+    #[test]
+    fn an_os_initiated_quit_is_routed_through_flush_then_exit() {
+        let body = strip_line_comments(&fn_body(&source("lib.rs"), ".run(|app_handle, event|"));
+        let at = body.find("RunEvent::ExitRequested").unwrap_or_else(|| {
+            panic!("the run loop must handle ExitRequested. Body:\n{body}")
+        });
+        let arm = &body[at..];
+        assert!(
+            arm.contains("code: None"),
+            "only the user-initiated request (`code: None`) may be intercepted; matching \
+             `Some(_)` would also catch our own `app.exit(0)` and loop. Arm:\n{arm}"
+        );
+        let prevent = arm.find("prevent_exit(").expect("the request must be held with prevent_exit");
+        let route = arm.find("flush_then_exit(").expect("and routed through flush_then_exit");
+        assert!(prevent < route, "hold the exit BEFORE starting the async quit. Arm:\n{arm}");
+    }
+
     /// A real quit must close every host, the elevated one included, before exiting:
     /// `exit_hosts` tears down what was not armed, and `close_all_hosts` then closes the
     /// elevated transport. Order matters: after `exit(0)` the process is already gone, so

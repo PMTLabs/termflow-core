@@ -1276,6 +1276,24 @@ pub fn run() {
     .build(gpu_preference::apply_to_context(context))
     .expect("error while building tauri application")
     .run(|app_handle, event| {
+        // An OS-initiated quit (macOS Cmd+Q / the menu's Quit / the Dock's Quit; a session
+        // end elsewhere) arrives as `ExitRequested { code: None }` and, left alone, goes
+        // straight to `Exit` - which stops the sidecars but never tells the pty-host the
+        // disconnect is final, so the shells (and any agent CLI under them) live on with no
+        // window, kept alive in the Dock as "Stop Running in Background". The window-close
+        // and tray-Quit paths do release the hosts; this one skipped them. Route it through
+        // the same `flush_then_exit` choke point. Its own `app.exit(0)` comes back here with
+        // `code: Some(0)` and is let through.
+        //
+        // Only while a window exists: the last window going away is already handled by the
+        // `Destroyed` branch above (including keep-running-in-background), and intercepting
+        // that one would quit an app that is meant to stay in the tray.
+        if let RunEvent::ExitRequested { code: None, api, .. } = &event {
+            if !app_handle.webview_windows().is_empty() {
+                api.prevent_exit();
+                commands::flush_then_exit(app_handle);
+            }
+        }
         if let RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 // Plan 028 §2.1: the ONLY writer of the automation engine's stop flag, and it runs
