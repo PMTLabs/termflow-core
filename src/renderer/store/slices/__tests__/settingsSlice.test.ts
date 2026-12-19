@@ -1,4 +1,4 @@
-import settingsReducer, { setCloseTabOnProcessExit, setSmartCtrlC, setDefaultEditor, setTabSizingMode, setFixedTabWidth, setActivateTabOnApiCreate, setColorSchema, setCommandSuggestions, setAgentColorScheme, removeAgentColorScheme, setAgentColorSchemes, setCustomKeybinding, resetCustomKeybinding, setCustomKeybindings, setLaunchAtLogin, setExemptLoopbackFromProxy, setCanvasWheelMode, setCanvasBusyCue, setTabRunningCue, setSnippets, addSnippet, updateSnippet, removeSnippet, renameSnippetFolder, recordSnippetUse, setSnippetsSortMode, isValidSnippet, Snippet } from '../settingsSlice';
+import settingsReducer, { setCloseTabOnProcessExit, setSmartCtrlC, setKittyGraphics, setDefaultEditor, setTabSizingMode, setFixedTabWidth, setActivateTabOnApiCreate, setColorSchema, setCommandSuggestions, setAgentColorScheme, removeAgentColorScheme, setAgentColorSchemes, setCustomKeybinding, resetCustomKeybinding, setCustomKeybindings, setLaunchAtLogin, setExemptLoopbackFromProxy, setCanvasWheelMode, setCanvasBusyCue, setTabRunningCue, setSnippets, addSnippet, updateSnippet, removeSnippet, renameSnippetFolder, recordSnippetUse, setSnippetsSortMode, isValidSnippet, Snippet } from '../settingsSlice';
 
 describe('settingsSlice closeTabOnProcessExit', () => {
   beforeAll(() => {
@@ -606,5 +606,42 @@ describe('isValidSnippet (plan/029 link 8 — hydration validation)', () => {
 
   it('accepts an extra unknown key (forward-compat)', () => {
     expect(isValidSnippet({ ...valid, futureField: 'anything' })).toBe(true);
+  });
+});
+
+describe('settingsSlice kittyGraphics (Plan 073 / F9 / F16)', () => {
+  const origElectronAPI = () => (global as any).window?.electronAPI;
+
+  beforeEach(() => {
+    (global as any).window = (global as any).window || {};
+  });
+
+  afterEach(() => {
+    if ((global as any).window) delete (global as any).window.electronAPI;
+    void origElectronAPI;
+  });
+
+  it('defaults to true', () => {
+    const state = settingsReducer(undefined, { type: '@@INIT' } as any);
+    expect(state.kittyGraphics).toBe(true);
+  });
+
+  it('updates state, persists via setConfigValue, and live-pushes via setKittyGraphicsGlobally', () => {
+    const { terminalCache, KittyGraphicsController } = require('@termflow/terminal-core');
+    const ctrl = new KittyGraphicsController({ enabled: true });
+    terminalCache.set('__test-kitty-push__', { kittyGraphics: ctrl });
+    const setConfigValue = jest.fn();
+    (global as any).window.electronAPI = { setConfigValue };
+
+    try {
+      expect(ctrl.isEnabled).toBe(true);
+      const state = settingsReducer(undefined, setKittyGraphics(false));
+      expect(state.kittyGraphics).toBe(false);
+      expect(setConfigValue).toHaveBeenCalledWith('kittyGraphics', false);
+      expect(ctrl.isEnabled).toBe(false);
+    } finally {
+      ctrl.dispose();
+      terminalCache.delete('__test-kitty-push__');
+    }
   });
 });

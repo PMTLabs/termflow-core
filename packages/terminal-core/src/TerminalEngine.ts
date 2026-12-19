@@ -27,7 +27,8 @@ import type {
   PromptMarkKind,
   PromptMarkState,
 } from './types';
-import { terminalCache, HYDRATION_BUFFER_CAP_BYTES } from './cache';
+import { terminalCache, HYDRATION_BUFFER_CAP_BYTES, flushTerminalLiveWrites } from './cache';
+import { KittyGraphicsController } from './kittyGraphics';
 import { wireScrollbarArrows } from './scrollbarArrows';
 import type { TerminalCacheEntry } from './cache';
 import { shouldBlockColorOsc, COLOR_OSC_CODES } from './colorGuard';
@@ -2018,6 +2019,12 @@ export class TerminalEngine {
         // fixed 50% blend of foreground toward background, landing ~4.2-4.8:1 on the
         // dark schemes on its own). See docs/guides/001-terminal-color-contrast.md.
         minimumContrastRatio: 4.5,
+        // Plan 073 (F8): enable CSI 14 t / CSI 16 t pixel & cell-size queries on
+        // non-mirror terminals so Kitty CLI tools (icat, yazi, chafa, viu, timg)
+        // get accurate sizes even when ConPTY reports 0x0 in TIOCGWINSZ.
+        ...(!this.opts.mirror
+          ? { windowOptions: { getWinSizePixels: true, getCellSizePixels: true } }
+          : {}),
         ...(windowsPty ? { windowsPty } : {}),
       });
 
@@ -2170,7 +2177,13 @@ export class TerminalEngine {
           }
           return false;
         });
-        protocolDisposables.push(() => altEnter.dispose(), () => altExit.dispose());
+        // Plan 073 (F3): full reset (RIS, `ESC c`) clears Kitty Graphics state
+        // even when arriving on an unmounted/background terminal.
+        const ris = term.parser.registerEscHandler({ final: 'c' }, () => {
+          terminalCache.get(this.cacheKey)?.kittyGraphics?.reset();
+          return false;
+        });
+        protocolDisposables.push(() => altEnter.dispose(), () => altExit.dispose(), () => ris.dispose());
       }
 
       // CRITICAL: fit IMMEDIATELY after open to get the correct size BEFORE data.
@@ -2222,6 +2235,12 @@ export class TerminalEngine {
       // includes; the count therefore stays exact across this replacement, and the
       // budget below sees the wedged context as still spent.
       const orphanReleased = disposeOrphanedWebGLAddon(this.cacheKey);
+      // Plan 073 (F3): dispose any outgoing Kitty controller when replacing a cache entry.
+      try {
+        cached?.kittyGraphics?.dispose();
+      } catch (e) {
+        console.warn('terminal-core/engine: Error disposing outgoing kittyGraphics:', e);
+      }
 
       // Load WebGL addon AFTER open (respects the global-disabled flag), and only
       // if the canvas budget has room — design/013 §5.1. Without this gate a
@@ -2231,10 +2250,31 @@ export class TerminalEngine {
       const webglAddon =
         orphanReleased && webglAllowedAtCreation() ? loadWebGLAddon(term, this.cacheKey) : null;
 
+      // Plan 073: create cache-entry-owned Kitty Graphics controller so image state
+      // and chunk buffers survive remounts and relocation without stale-engine closures.
+      const kittyOpt = this.opts.kittyGraphics;
+      const kittyEnabled = typeof kittyOpt === 'function' ? kittyOpt() : kittyOpt ?? true;
+      const kittyController = new KittyGraphicsController({
+        enabled: kittyEnabled,
+        canReply: () => {
+          const cur = terminalCache.get(this.cacheKey);
+          return !!cur && !this.opts.mirror && cur.kittyOwnerMounted === true && !!cur.processId;
+        },
+        onReply: (reply) => {
+          const cur = terminalCache.get(this.cacheKey);
+          if (!cur?.processId) return;
+          Promise.resolve(this.bridge.write(cur.processId, reply)).catch((e: unknown) => {
+            console.warn('terminal-core/engine: Failed to send Kitty reply:', e);
+          });
+        },
+      });
+
       // Store a fresh cache entry. Preserve Task-4 fields' shape.
       terminalCache.set(this.cacheKey, {
         terminal: term,
         processId: cached?.processId,
+        kittyGraphics: kittyController,
+        kittyOwnerMounted: true,
         fitAddon: fit,
         searchAddon,
         webglAddon,
@@ -2444,6 +2484,7 @@ export class TerminalEngine {
       // ROW-only (vertical) resize must still repaint so the wash tracks the new
       // viewport height (without rows here it would drift above the live prompt).
       this.endedRegions?.onResize(cols, rows);
+      terminalCache.get(this.cacheKey)?.kittyGraphics?.onResize(cols, rows);
       // Backlog 011: reflow shifts absolute buffer rows, making the capture mark
       // untranslatable. Drop the capture (clean miss) and close the popup rather
       // than risk recording a fragment or anchoring the popup to a stale cell.
@@ -2477,11 +2518,38 @@ export class TerminalEngine {
     // scroll, where the viewport stays pinned to the bottom (viewportY == baseY)
     // and the popup stays correctly anchored — do NOT dismiss for those.
     const scrollDisposable = boundTerm.onScroll(() => {
+      terminalCache.get(this.cacheKey)?.kittyGraphics?.onScroll();
       if (this.suggestState === 'closed') return;
       const buf = boundTerm.buffer.active;
       if (buf.viewportY >= buf.baseY) return;
       this.emitInputLine('');
     });
+
+    // Plan 073: attach Kitty overlay to the live mounted terminal and sync on
+    // render/zoom and buffer switches (purging alt-screen placements on exit).
+    const mountEntry = terminalCache.get(this.cacheKey);
+    if (mountEntry?.kittyGraphics) {
+      mountEntry.kittyOwnerMounted = true;
+      const opt = this.opts.kittyGraphics;
+      if (opt !== undefined) {
+        mountEntry.kittyGraphics.setEnabled(typeof opt === 'function' ? opt() : opt);
+      }
+      mountEntry.kittyGraphics.attach(boundTerm);
+    }
+    const kittyRenderDisposable =
+      typeof boundTerm.onRender === 'function'
+        ? boundTerm.onRender(() => {
+            terminalCache.get(this.cacheKey)?.kittyGraphics?.onRender();
+          })
+        : null;
+    const kittyBufferDisposable =
+      typeof boundTerm.buffer?.onBufferChange === 'function'
+        ? boundTerm.buffer.onBufferChange((buf) => {
+            terminalCache.get(this.cacheKey)?.kittyGraphics?.onBufferChange(
+              buf.type === 'alternate' ? 'alternate' : 'normal',
+            );
+          })
+        : null;
 
     // Scrollbar ▲/▼ buttons (plan 046): the patched xterm scrollbar dispatches a bubbling
     // event from inside term.element; this turns each one into scrollLines(±1). It lives in
@@ -3111,6 +3179,8 @@ export class TerminalEngine {
       () => titleDisposable.dispose(),
       () => writeParsedDisposable.dispose(),
       () => scrollDisposable.dispose(),
+      () => kittyRenderDisposable?.dispose(),
+      () => kittyBufferDisposable?.dispose(),
       scrollbarArrowsDispose,
       () => searchResultsDisposable.dispose(),
       () => selectionDisposable.dispose(),
@@ -3365,6 +3435,7 @@ export class TerminalEngine {
     if (alreadySubscribed && entry.processId !== processId) {
       this.selectionModeOn = false;
       this.savedMouseMode = 'none';
+      entry.kittyGraphics?.reset();
       try {
         entry.dataDisposable?.dispose();
       } catch (e) {
@@ -3573,6 +3644,7 @@ export class TerminalEngine {
           else if (verdict === 'disable') this.win32State.disable();
         }
         term.reset();
+        entry.kittyGraphics?.reset();
         // A restore's replay is placed so the cursor ends on the row ConPTY thinks the prompt is
         // on (`anchorRow`); without one it is written as it comes, as before.
         this.writeHydratedScreen(
@@ -3591,7 +3663,8 @@ export class TerminalEngine {
         // of characters inside one snapshot round trip, so it is left unrepaired rather than
         // guessed at; a repair would need an authoritative resync that this path does not have.
         if (pendingText) {
-          term.write(pendingText);
+          if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText);
+          else term.write(pendingText);
         }
         // Record what we painted so mirror resync() can diff against it.
         entry.lastSnapshot = snapshot;
@@ -3604,7 +3677,8 @@ export class TerminalEngine {
         entry.pendingOutput = [];
         entry.pendingOutputBytes = 0;
         if (pendingText) {
-          term.write(pendingText);
+          if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText);
+          else term.write(pendingText);
         }
       }
       entry.lastHydratedProcessId = processId;
@@ -3652,6 +3726,7 @@ export class TerminalEngine {
 
       if (historyText) {
         term.reset();
+        entry.kittyGraphics?.reset();
         this.writeHydratedScreen(term, historyText);
       }
       const pendingText = entry.pendingOutput.join('');
@@ -3659,7 +3734,8 @@ export class TerminalEngine {
       entry.pendingOutputBytes = 0;
       // Mirror source 727-729: only append pending that isn't already a suffix of raw.
       if (pendingText && !historyText.endsWith(pendingText)) {
-        term.write(pendingText);
+        if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText);
+        else term.write(pendingText);
       }
       entry.lastHydratedProcessId = processId;
     } finally {
@@ -3962,6 +4038,7 @@ export class TerminalEngine {
     }
     if (!result?.blob) return;
     current.terminal.reset();
+    current.kittyGraphics?.reset();
     current.terminal.write(result.blob);
     this.opts.onDiag?.(
       () => `[TERM-DIAG] ED3 repair repainted ${result.blob.length}b from backend snapshot`,
@@ -4042,16 +4119,7 @@ export class TerminalEngine {
   // LIVE_WRITE_COALESCE_MS). Re-`get`s the entry by cacheKey so it's correct even
   // after a mount-reuse entry swap and even though the onData sub out-lives this engine.
   private flushLiveWrites(): void {
-    const entry = terminalCache.get(this.cacheKey);
-    if (!entry) return;
-    if (entry.liveWriteTimer != null) {
-      clearTimeout(entry.liveWriteTimer);
-      entry.liveWriteTimer = undefined;
-    }
-    entry.liveWriteFirstAt = undefined;
-    const buf = entry.liveWriteBuf;
-    entry.liveWriteBuf = '';
-    if (buf) entry.terminal.write(buf);
+    flushTerminalLiveWrites(this.cacheKey);
   }
 
   // Coalesce rapid xterm resizes into a single backend PTY resize at the final
@@ -4734,6 +4802,7 @@ export class TerminalEngine {
       if (result.cols > 0 && result.rows > 0 && (t.cols !== result.cols || t.rows !== result.rows)) return;
     }
     t.reset();
+    cur.kittyGraphics?.reset();
     t.write(snapshot);
     cur.lastSnapshot = snapshot;
     if (mode === 'mirror') this.applyMirrorFit();
@@ -4812,6 +4881,7 @@ export class TerminalEngine {
 
   clear(): void {
     this.term?.clear();
+    terminalCache.get(this.cacheKey)?.kittyGraphics?.reset();
   }
 
   // True when the viewport is pinned to the live tail — same check the End-key
@@ -4919,6 +4989,9 @@ export class TerminalEngine {
     const suggestEntry = terminalCache.get(this.cacheKey);
     if (suggestEntry) {
       suggestEntry.captureMark = this.capture?.getMark() ?? null;
+      // Plan 073 (F4): mute replies and detach overlay while unmounted/detached.
+      suggestEntry.kittyOwnerMounted = false;
+      suggestEntry.kittyGraphics?.detach();
     }
     this.capture = null;
     this.suggestState = 'closed';
@@ -5160,6 +5233,8 @@ export class TerminalEngine {
     // same colours, same single onRender subscription. Moving the memoised layer
     // carries every child region.railEl with it in one DOM operation.
     this.endedRegions?.retargetRail();
+    // Plan 073 (F10): re-ensure overlay container & re-measure after relocating term.element.
+    terminalCache.get(this.cacheKey)?.kittyGraphics?.syncContainer();
 
     // --- R9: restore focus (§5.10) ---
     // Conditional on R1's sample, so a background pane relocated onto canvas
@@ -5267,6 +5342,7 @@ export class TerminalEngine {
       },
       clear: () => {
         this.term?.clear();
+        terminalCache.get(this.cacheKey)?.kittyGraphics?.reset();
       },
       selectAll: () => {
         this.term?.selectAll();

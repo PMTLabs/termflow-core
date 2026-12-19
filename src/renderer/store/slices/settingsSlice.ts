@@ -1,4 +1,5 @@
 import { createSlice, current, isDraft, PayloadAction } from '@reduxjs/toolkit';
+import { setKittyGraphicsGlobally } from '@termflow/terminal-core';
 import { DEFAULT_COLOR_SCHEMA_ID } from '../colorSchemas';
 import { EULA_ACCEPTED_KEY } from '../../legal';
 // Type-only, and imported rather than restated: the modes are the gesture rule's vocabulary, and
@@ -137,6 +138,7 @@ interface SettingsState {
   // encodings so modern TUIs (Antigravity, codex, claude) receive keys correctly.
   // Off reverts to legacy encoding. Read live each keypress (no remount needed).
   enhancedKeyboard: boolean;
+  kittyGraphics: boolean;
   // Backlog 003: optional editor command for opening clicked file paths (e.g. "code").
   // Empty → open files with the OS default association.
   defaultEditor: string;
@@ -263,6 +265,7 @@ const initialState: SettingsState = {
   closeTabOnProcessExit: false,
   smartCtrlC: true,
   enhancedKeyboard: true,
+  kittyGraphics: true,
   defaultEditor: '',
   tabSizingMode: 'fixed',
   fixedTabWidth: 150,
@@ -431,6 +434,15 @@ const settingsSlice = createSlice({
       // Save to config file
       if (window.electronAPI) {
         window.electronAPI.setConfigValue('enhancedKeyboard', state.enhancedKeyboard);
+      }
+    },
+
+    setKittyGraphics: (state, action: PayloadAction<boolean>) => {
+      state.kittyGraphics = action.payload;
+      // Plan 073 (F9): live-push across all cached terminals immediately.
+      setKittyGraphicsGlobally(state.kittyGraphics);
+      if (window.electronAPI) {
+        window.electronAPI.setConfigValue('kittyGraphics', state.kittyGraphics);
       }
     },
 
@@ -729,6 +741,7 @@ export const {
   setCloseTabOnProcessExit,
   setSmartCtrlC,
   setEnhancedKeyboard,
+  setKittyGraphics,
   setDefaultEditor,
   setTabSizingMode,
   setFixedTabWidth,

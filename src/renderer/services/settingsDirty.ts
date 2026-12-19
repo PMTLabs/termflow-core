@@ -20,6 +20,7 @@ export interface TrackedSettings {
   closeTabOnProcessExit: boolean;
   smartCtrlC: boolean;
   enhancedKeyboard: boolean;
+  kittyGraphics: boolean;
   commandSuggestions: boolean;
   activateTabOnApiCreate: boolean;
   canvasWheelMode: string;
@@ -51,6 +52,7 @@ export type CategorySnapshot =
       closeTabOnProcessExit: boolean;
       smartCtrlC: boolean;
       enhancedKeyboard: boolean;
+      kittyGraphics: boolean;
       commandSuggestions: boolean;
       activateTabOnApiCreate: boolean;
       canvasWheelMode: string;
@@ -81,6 +83,7 @@ export function snapshotCategory(category: TrackedCategory, s: TrackedSettings):
         closeTabOnProcessExit: s.closeTabOnProcessExit,
         smartCtrlC: s.smartCtrlC,
         enhancedKeyboard: s.enhancedKeyboard,
+        kittyGraphics: s.kittyGraphics,
         commandSuggestions: s.commandSuggestions,
         activateTabOnApiCreate: s.activateTabOnApiCreate,
         canvasWheelMode: s.canvasWheelMode,

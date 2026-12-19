@@ -16,6 +16,7 @@ import { reassertOwnerAfterSpawn } from './paneOwnership';
 import { reassertLabelAfterSpawn } from './terminalLabelSync';
 import { reassertTitleColorAfterSpawn } from './terminalTitleColorSync';
 import type { KeyboardProtocolStateData, PromptGate } from '@termflow/terminal-core';
+import { terminalCache } from '@termflow/terminal-core';
 
 export type HostWaitState = 'waiting' | 'retry' | undefined;
 
@@ -920,6 +921,13 @@ export class TerminalServiceClass {
     this.keyboardProtocolHandoff.delete(terminalId);
     this.owedSshLaunches.delete(terminalId);
     this.startupSshPanes.delete(terminalId);
+    // Plan 073 (F4): mute detached source cache entry immediately so it cannot emit
+    // duplicate Kitty/CSI replies while the pane lives in another window.
+    const cached = terminalCache.get(terminalId);
+    if (cached) {
+      cached.kittyOwnerMounted = false;
+      cached.kittyGraphics?.detach();
+    }
     console.log(`TerminalService: Detached terminal ${terminalId} (PTY left running)`);
   }
 

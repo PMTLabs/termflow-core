@@ -109,7 +109,8 @@ test('write-site census classifies every engine bridge write (CRLF normalized)',
       let method: ts.Node = node;
       while (method.parent && !ts.isMethodDeclaration(method)) method = method.parent;
       const excluded = (ts.isMethodDeclaration(method) && method.name.getText(ast) === 'insertCommand')
-        || node.arguments[1]?.getText(ast) === 'this.kbState.queryResponse()';
+        || node.arguments[1]?.getText(ast) === 'this.kbState.queryResponse()'
+        || node.arguments[1]?.getText(ast) === 'reply';
       const tail = source.slice(node.end, block.end);
       expect({ site: node.getText(ast), classified: excluded || /emitKeyBroadcast\(|emitBroadcast\(/.test(tail) })
         .toMatchObject({ classified: true });
@@ -117,5 +118,5 @@ test('write-site census classifies every engine bridge write (CRLF normalized)',
     ts.forEachChild(node, visit);
   }
   visit(ast);
-  expect(count).toBe(9);
+  expect(count).toBe(10);
 });

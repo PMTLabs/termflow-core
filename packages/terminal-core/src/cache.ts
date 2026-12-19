@@ -4,6 +4,7 @@ import type { FitAddon } from '@xterm/addon-fit';
 import type { SearchAddon } from '@xterm/addon-search';
 import type { WebglAddon } from '@xterm/addon-webgl';
 import type { Disposable, PromptGate, PromptMarkKind } from './types';
+import type { KittyGraphicsController } from './kittyGraphics';
 // import cycle is safe: cross-refs are call-time only (never at module load)
 import { setWebGLGloballyDisabled } from './webgl';
 // same rule: renderPolicy.ts imports this module back, but only for call-time use
@@ -30,6 +31,10 @@ export interface TerminalCacheEntry {
   broadcastWrite?: boolean;
   inBroadcastPaste?: boolean;
   broadcastRawWrite?: (processId: string, data: string) => void | Promise<void>;
+  // Plan 073: per-cache-entry Kitty Graphics controller (survives remount/relocation)
+  // and whether an active owning engine is currently mounted (suppresses replies when detached).
+  kittyGraphics?: KittyGraphicsController;
+  kittyOwnerMounted?: boolean;
   // Declared now; consumed by Task 4 (R1 output delivery).
   processId?: string;
   fitAddon: FitAddon;
@@ -285,6 +290,15 @@ export const cleanupTerminalCache = (terminalId: string) => {
           console.warn(`terminal-core/cache: Error disposing protocol handler for ${terminalId}:`, e);
         }
       });
+    }
+
+    // Plan 073: release Kitty Graphics store, markers, overlay DOM, and Blob URLs.
+    if (cached.kittyGraphics) {
+      try {
+        cached.kittyGraphics.dispose();
+      } catch (e) {
+        console.warn(`terminal-core/cache: Error disposing kittyGraphics for ${terminalId}:`, e);
+      }
     }
 
     // GUARDED like every other teardown step in this function (rev 11, pre-review
@@ -578,10 +592,21 @@ export const setAgentColorLock = (terminalIds: string[], locked: boolean): void 
 };
 
 /**
+ * Plan 073 (F9): Live-push the global `kittyGraphics` toggle to every cached terminal.
+ * Toggling off immediately clears visible overlays and cancels in-flight transfers
+ * without waiting for incoming PTY data.
+ */
+export const setKittyGraphicsGlobally = (enabled: boolean): void => {
+  for (const entry of terminalCache.values()) {
+    entry.kittyGraphics?.setEnabled(enabled);
+  }
+};
+
+/**
  * Check whether a cached terminal has pending unparsed or coalescing writes.
  * Returns true if hydration is in flight, pendingOutput chunks exist,
- * coalesced liveWriteBuf has not yet flushed, or xterm internal writeBuffer
- * has queued writes awaiting parse.
+ * coalesced liveWriteBuf has not yet flushed, Kitty Graphics has queued segments,
+ * or xterm internal writeBuffer has queued writes awaiting parse.
  */
 export const hasTerminalPendingWrites = (terminalId: string): boolean => {
   const cached = terminalCache.get(terminalId);
@@ -589,6 +614,7 @@ export const hasTerminalPendingWrites = (terminalId: string): boolean => {
   if (cached.hydrating) return true;
   if (cached.pendingOutput && cached.pendingOutput.length > 0) return true;
   if (cached.liveWriteBuf && cached.liveWriteBuf.length > 0) return true;
+  if (cached.kittyGraphics?.hasPendingSegments()) return true;
   const writeBuffer = (cached.terminal as any)?._core?._writeBuffer;
   if (writeBuffer && Array.isArray(writeBuffer._writeBuffer) && writeBuffer._writeBuffer.length > 0) {
     return true;
@@ -597,7 +623,9 @@ export const hasTerminalPendingWrites = (terminalId: string): boolean => {
 };
 
 /**
- * Flush any coalesced live-write buffer directly to the cached terminal.
+ * Flush any coalesced live-write buffer directly to the cached terminal
+ * (routing through `entry.kittyGraphics` when present so both TerminalEngine
+ * and RunningActivityTracker/drainTerminalWrites share one path — F2).
  */
 export const flushTerminalLiveWrites = (terminalId: string): void => {
   const entry = terminalCache.get(terminalId);
@@ -609,7 +637,12 @@ export const flushTerminalLiveWrites = (terminalId: string): void => {
   entry.liveWriteFirstAt = undefined;
   const buf = entry.liveWriteBuf;
   entry.liveWriteBuf = '';
-  if (buf) entry.terminal.write(buf);
+  if (!buf) return;
+  if (entry.kittyGraphics) {
+    entry.kittyGraphics.processOutput(buf, entry.terminal);
+  } else {
+    entry.terminal.write(buf);
+  }
 };
 
 /**

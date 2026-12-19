@@ -28,7 +28,10 @@ export {
   hasTerminalPendingWrites,
   flushTerminalLiveWrites,
   drainTerminalWrites,
+  setKittyGraphicsGlobally,
 } from './cache';
+export { KittyGraphicsController } from './kittyGraphics';
+export type { KittyGraphicsControllerOptions, KittyControlParams, KittyPlacement, KittyStoredImage } from './kittyGraphics';
 export type { TerminalScreenFingerprint } from './cache';
 export { shouldBlockColorOsc, COLOR_OSC_CODES } from './colorGuard';
 export { isWebGLGloballyDisabled } from './webgl';

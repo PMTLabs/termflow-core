@@ -11,6 +11,7 @@ const base: TrackedSettings = {
   closeTabOnProcessExit: false,
   smartCtrlC: true,
   enhancedKeyboard: true,
+  kittyGraphics: true,
   commandSuggestions: true,
   activateTabOnApiCreate: false,
   canvasWheelMode: 'zoom',

@@ -119,6 +119,8 @@ export class Terminal {
   csiHandlers: Record<string, (params: (number | number[])[]) => boolean> = {};
   // OSC handlers (backlog 011 prompt-render heal), keyed by identifier.
   oscHandlers: Record<number, (data: string) => boolean> = {};
+  // ESC handlers (plan 073 RIS reset), keyed by final char.
+  escHandlers: Record<string, () => boolean> = {};
   parser = {
     registerCsiHandler: (
       id: { prefix?: string; final: string },
@@ -134,6 +136,16 @@ export class Terminal {
       this.oscHandlers[ident] = cb;
       return makeDisposable(() => {
         delete this.oscHandlers[ident];
+      });
+    },
+    registerEscHandler: (
+      id: { intermediates?: string; final: string },
+      cb: () => boolean,
+    ): Disposable => {
+      const k = `${id.intermediates ?? ''}${id.final}`;
+      this.escHandlers[k] = cb;
+      return makeDisposable(() => {
+        delete this.escHandlers[k];
       });
     },
   };
