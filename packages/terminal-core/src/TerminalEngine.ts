@@ -4397,13 +4397,18 @@ export class TerminalEngine {
       // (Bare ESC deliberately does NOT cancel: vi-mode command mode keeps the
       // line, and popup dismissal is handled by the key interception.)
       //
-      // Only when input is actually pending. A mark is planted solely by typed
-      // input and cleared on submit/cancel, so no mark (and no earlier
-      // suppression / disarmed type-ahead) means the prompt is empty: the redraw
+      // Only when input is actually pending. With nothing on the line (no earlier
+      // suppression, no disarmed type-ahead, no text after the mark) the redraw
       // carries nothing, and suppressing would turn suggestions off for the whole
       // next command - the usual "Ctrl+L, then start typing" flow.
-      const inputPending =
-        capture.hasMark() || this.suppressUntilSubmit || this.sawInputWhileDisarmed;
+      let inputPending = this.suppressUntilSubmit || this.sawInputWhileDisarmed;
+      if (!inputPending && capture.hasMark()) {
+        // A mark outlives the text it was planted for: type "cd", backspace it away, and the
+        // mark is still there over an EMPTY line. Existence is not pending input - read what
+        // is actually on the line. `null` (mark no longer readable) stays conservative.
+        const onLine = capture.getCurrentInput(true);
+        inputPending = onLine === null || onLine.length > 0;
+      }
       capture.cancel();
       if (inputPending) this.suppressUntilSubmit = true;
       this.emitInputLine('');

@@ -373,6 +373,8 @@ test('Ctrl+L (\\x0c) skips capturing the redrawn line; the NEXT command captures
   term.__setLine(5, '$ ');
   term.__setCursor(2, 5);
   term.emitData('g'); // typed "git st", then Ctrl+L
+  term.__setLine(5, '$ git st'); // ...whose echo has landed on the line
+  term.__setCursor(8, 5);
   term.emitData('\x0c'); // readline redraws the prompt WITH "git st" intact
   term.__setLine(0, '$ git st');
   term.__setCursor(8, 0);
@@ -407,6 +409,32 @@ test('Ctrl+L at an EMPTY prompt does not suppress: the next command opens sugges
   term.__setCursor(4, 0);
   term.emitData('\r');
   expect(submitted).toEqual(['ls']); // and the command is captured, not skipped
+});
+
+test('Ctrl+L after typing and ERASING the line does not suppress (a leftover mark is not pending input)', () => {
+  const { term, inputLines, submitted } = makeEngine();
+  term.__setLine(5, '$ ');
+  term.__setCursor(2, 5);
+  term.emitData('c'); // plants the mark
+  term.__setLine(5, '$ c');
+  term.__setCursor(3, 5);
+  term.emitWriteParsed();
+  term.emitData('\x7f'); // backspace it away: the line is empty, the mark is still set
+  term.__setLine(5, '$ ');
+  term.__setCursor(2, 5);
+  term.emitWriteParsed();
+  term.emitData('\x0c'); // Ctrl+L over an empty line
+  term.__setLine(0, '$ ');
+  term.__setCursor(2, 0);
+  term.emitData('l');
+  term.__setLine(0, '$ l');
+  term.__setCursor(3, 0);
+  term.emitWriteParsed();
+  expect(inputLines).toContain('l'); // suggestions are live right away
+  term.__setLine(0, '$ ls');
+  term.__setCursor(4, 0);
+  term.emitData('\r');
+  expect(submitted).toEqual(['ls']);
 });
 
 test('stale mark self-heals with suppression: no fragment stored, next command captures', () => {
