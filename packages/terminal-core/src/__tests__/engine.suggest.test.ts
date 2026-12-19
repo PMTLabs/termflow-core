@@ -391,6 +391,24 @@ test('Ctrl+L (\\x0c) skips capturing the redrawn line; the NEXT command captures
   expect(submitted).toEqual(['ls']);
 });
 
+test('Ctrl+L at an EMPTY prompt does not suppress: the next command opens suggestions and captures', () => {
+  const { term, inputLines, submitted } = makeEngine();
+  term.__setLine(5, '$ ');
+  term.__setCursor(2, 5);
+  term.emitData('\x0c'); // nothing typed: no mark, nothing pending on the line
+  term.__setLine(0, '$ '); // screen cleared, prompt redrawn at the top
+  term.__setCursor(2, 0);
+  term.emitData('l');
+  term.__setLine(0, '$ l');
+  term.__setCursor(3, 0);
+  term.emitWriteParsed();
+  expect(inputLines).toContain('l'); // live suggestions are fed again
+  term.__setLine(0, '$ ls');
+  term.__setCursor(4, 0);
+  term.emitData('\r');
+  expect(submitted).toEqual(['ls']); // and the command is captured, not skipped
+});
+
 test('stale mark self-heals with suppression: no fragment stored, next command captures', () => {
   const { term, inputLines, submitted } = makeEngine();
   term.__setLine(5, '$ ');
