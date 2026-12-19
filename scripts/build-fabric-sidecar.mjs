@@ -90,9 +90,21 @@ function main() {
   }
 
   const ext = targetTriple.includes('-windows-') ? '.exe' : '';
+  // Ask cargo for target_directory: a user-level `build.target-dir` or CARGO_TARGET_DIR moves
+  // the output away from the crate's own target/ (build-pty-host-sidecar.mjs does the same).
+  const meta = spawnSync(
+    'cargo',
+    ['metadata', '--format-version', '1', '--no-deps'],
+    { encoding: 'utf8', cwd: fabricDir, maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (meta.status !== 0) {
+    console.error(meta.stderr || '[build:fabric-sidecar] cargo metadata failed');
+    process.exit(meta.status ?? 1);
+  }
+  const targetDir = JSON.parse(meta.stdout).target_directory;
   const releaseDir = isCrossCompile
-    ? join(fabricDir, 'target', targetTriple, 'release')
-    : join(fabricDir, 'target', 'release');
+    ? join(targetDir, targetTriple, 'release')
+    : join(targetDir, 'release');
   const builtBinary = join(releaseDir, `termflow-fabric${ext}`);
   if (!existsSync(builtBinary)) {
     console.error(
