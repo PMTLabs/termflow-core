@@ -141,6 +141,10 @@ export interface TerminalEngineOptions {
   // Backlog 005: live getter for whether smart Ctrl+C routing is enabled (read on
   // every Ctrl+C so the toggle takes effect without a remount). Host gates platform.
   smartCopy?(): boolean;
+  // Plan 073: enable Kitty Graphics Protocol rendering (default true).
+  kittyGraphics?: boolean | (() => boolean);
+  // Plan 074: enable Sixel Graphics Protocol rendering & DA1 attribute 4 (default true).
+  sixelGraphics?: boolean | (() => boolean);
   // Called after a smart-copy so the host can show a transient "Copied" indicator.
   onCopy?(): void;
   // Backlog 003: open a clicked web link / file path. Injected by the host because

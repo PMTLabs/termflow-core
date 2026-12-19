@@ -20,4 +20,9 @@ describe('renderer index.html CSP', () => {
     expect(connectSrc).toMatch(/http:\/\/localhost:\*/);
     expect(connectSrc).toMatch(/ws:\/\/localhost:\*/);
   });
+
+  test('img-src allows blob: URLs for Kitty graphics protocol images', () => {
+    const imgSrc = (csp.match(/img-src([^;]*)/) || [])[1] || '';
+    expect(imgSrc).toMatch(/\bblob:/);
+  });
 });

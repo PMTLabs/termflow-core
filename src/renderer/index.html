@@ -15,7 +15,7 @@
          an inline data:audio/wav URI (src/renderer/assets/activityChime.ts). Without it,
          default-src 'self' governs <audio> and CSP blocks the data: source — the sound
          fails silently and the error is mis-attributed to autoplay policy. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self' data:; connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* http://ipc.localhost ipc://localhost;">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data:; connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* http://ipc.localhost ipc://localhost;">
     <title>Auto Terminal</title>
     <style>
         body {

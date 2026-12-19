@@ -11,6 +11,8 @@ const base: TrackedSettings = {
   closeTabOnProcessExit: false,
   smartCtrlC: true,
   enhancedKeyboard: true,
+  kittyGraphics: true,
+  sixelGraphics: true,
   commandSuggestions: true,
   activateTabOnApiCreate: false,
   canvasWheelMode: 'zoom',
@@ -49,6 +51,20 @@ describe('settingsDirty', () => {
     expect(isCategoryDirty('appearance', { ...base, agentColorSchemes: { codex: 'nord', claude: 'nord' } }, snap)).toBe(true);
     // Removed a mapping → dirty.
     expect(isCategoryDirty('appearance', { ...base, agentColorSchemes: { codex: 'dracula' } }, snap)).toBe(true);
+  });
+
+  it('terminal tracks kittyGraphics dirty state (F12)', () => {
+    const snap = snapshotCategory('terminal', base);
+    expect(snap.kind === 'terminal' && snap.kittyGraphics).toBe(true);
+    expect(isCategoryDirty('terminal', base, snap)).toBe(false);
+    expect(isCategoryDirty('terminal', { ...base, kittyGraphics: false }, snap)).toBe(true);
+  });
+
+  it('terminal tracks sixelGraphics dirty state (Plan 074)', () => {
+    const snap = snapshotCategory('terminal', base);
+    expect(snap.kind === 'terminal' && snap.sixelGraphics).toBe(true);
+    expect(isCategoryDirty('terminal', base, snap)).toBe(false);
+    expect(isCategoryDirty('terminal', { ...base, sixelGraphics: false }, snap)).toBe(true);
   });
 
   it('terminal clean vs dirty', () => {

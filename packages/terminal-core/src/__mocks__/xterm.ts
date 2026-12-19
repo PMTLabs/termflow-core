@@ -114,26 +114,64 @@ export class Terminal {
   selectionChangeCallbacks: Array<() => void> = [];
   keyHandler: KeyHandler | null = null;
 
-  // CSI handlers registered by the enhanced-keyboard wiring (Kitty/modifyOtherKeys).
-  // Stored by `${prefix ?? ''}${final}` so tests can simulate protocol sequences.
+  // CSI handlers registered by the enhanced-keyboard wiring (Kitty/modifyOtherKeys/Sixel).
+  // Stored as a LIFO-chaining callable keyed by `${prefix ?? ''}${final}` so existing tests
+  // can call `term.csiHandlers[k](params)` directly while multiple handlers stack faithfully.
   csiHandlers: Record<string, (params: (number | number[])[]) => boolean> = {};
+  private csiHandlerLists: Record<string, Array<(params: (number | number[])[]) => boolean>> = {};
+  // DCS handlers (plan 074 Sixel), keyed by `${intermediates ?? ''}${final}`.
+  dcsHandlers: Record<string, (data: string, params: (number | number[])[]) => boolean> = {};
   // OSC handlers (backlog 011 prompt-render heal), keyed by identifier.
   oscHandlers: Record<number, (data: string) => boolean> = {};
+  // ESC handlers (plan 073 RIS reset), keyed by final char.
+  escHandlers: Record<string, () => boolean> = {};
   parser = {
     registerCsiHandler: (
       id: { prefix?: string; final: string },
       cb: (params: (number | number[])[]) => boolean,
     ): Disposable => {
       const k = `${id.prefix ?? ''}${id.final}`;
-      this.csiHandlers[k] = cb;
+      const list = (this.csiHandlerLists[k] ??= []);
+      list.push(cb);
+      this.csiHandlers[k] = (params: (number | number[])[]) => {
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i](params)) return true;
+        }
+        return false;
+      };
       return makeDisposable(() => {
-        delete this.csiHandlers[k];
+        const idx = list.indexOf(cb);
+        if (idx >= 0) list.splice(idx, 1);
+        if (list.length === 0) {
+          delete this.csiHandlerLists[k];
+          delete this.csiHandlers[k];
+        }
+      });
+    },
+    registerDcsHandler: (
+      id: { prefix?: string; intermediates?: string; final: string },
+      cb: (data: string, params: (number | number[])[]) => boolean,
+    ): Disposable => {
+      const k = `${id.prefix ?? ''}${id.intermediates ?? ''}${id.final}`;
+      this.dcsHandlers[k] = cb;
+      return makeDisposable(() => {
+        delete this.dcsHandlers[k];
       });
     },
     registerOscHandler: (ident: number, cb: (data: string) => boolean): Disposable => {
       this.oscHandlers[ident] = cb;
       return makeDisposable(() => {
         delete this.oscHandlers[ident];
+      });
+    },
+    registerEscHandler: (
+      id: { intermediates?: string; final: string },
+      cb: () => boolean,
+    ): Disposable => {
+      const k = `${id.intermediates ?? ''}${id.final}`;
+      this.escHandlers[k] = cb;
+      return makeDisposable(() => {
+        delete this.escHandlers[k];
       });
     },
   };

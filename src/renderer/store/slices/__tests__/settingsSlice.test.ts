@@ -1,4 +1,4 @@
-import settingsReducer, { setCloseTabOnProcessExit, setSmartCtrlC, setDefaultEditor, setTabSizingMode, setFixedTabWidth, setActivateTabOnApiCreate, setColorSchema, setCommandSuggestions, setAgentColorScheme, removeAgentColorScheme, setAgentColorSchemes, setCustomKeybinding, resetCustomKeybinding, setCustomKeybindings, setLaunchAtLogin, setExemptLoopbackFromProxy, setCanvasWheelMode, setCanvasBusyCue, setTabRunningCue, setSnippets, addSnippet, updateSnippet, removeSnippet, renameSnippetFolder, recordSnippetUse, setSnippetsSortMode, isValidSnippet, Snippet } from '../settingsSlice';
+import settingsReducer, { setCloseTabOnProcessExit, setSmartCtrlC, setKittyGraphics, setSixelGraphics, setDefaultEditor, setTabSizingMode, setFixedTabWidth, setActivateTabOnApiCreate, setColorSchema, setCommandSuggestions, setAgentColorScheme, removeAgentColorScheme, setAgentColorSchemes, setCustomKeybinding, resetCustomKeybinding, setCustomKeybindings, setLaunchAtLogin, setExemptLoopbackFromProxy, setCanvasWheelMode, setCanvasBusyCue, setTabRunningCue, setSnippets, addSnippet, updateSnippet, removeSnippet, renameSnippetFolder, recordSnippetUse, setSnippetsSortMode, isValidSnippet, Snippet } from '../settingsSlice';
 
 describe('settingsSlice closeTabOnProcessExit', () => {
   beforeAll(() => {
@@ -606,5 +606,120 @@ describe('isValidSnippet (plan/029 link 8 — hydration validation)', () => {
 
   it('accepts an extra unknown key (forward-compat)', () => {
     expect(isValidSnippet({ ...valid, futureField: 'anything' })).toBe(true);
+  });
+});
+
+describe('settingsSlice kittyGraphics (Plan 073 / F9 / F16)', () => {
+  const origElectronAPI = () => (global as any).window?.electronAPI;
+
+  beforeEach(() => {
+    (global as any).window = (global as any).window || {};
+  });
+
+  afterEach(() => {
+    if ((global as any).window) delete (global as any).window.electronAPI;
+    void origElectronAPI;
+  });
+
+  it('defaults to true', () => {
+    const state = settingsReducer(undefined, { type: '@@INIT' } as any);
+    expect(state.kittyGraphics).toBe(true);
+  });
+
+  it('updates state, persists via setConfigValue, and clears existing images immediately (F9, F13)', () => {
+    const { terminalCache, KittyGraphicsController } = require('@termflow/terminal-core');
+    const ctrl = new KittyGraphicsController({ enabled: true });
+    const fakeTerm = {
+      cols: 40,
+      rows: 10,
+      buffer: { active: { type: 'normal', baseY: 0, cursorY: 0, cursorX: 0, viewportY: 0, length: 10, getLine: () => undefined } },
+      registerMarker: () => ({ line: 0, dispose: () => {}, onDispose: () => ({ dispose: () => {} }) }),
+      write: (_d: string, cb?: () => void) => cb?.(),
+      element: null,
+    };
+    ctrl.attach(fakeTerm);
+    const png = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+      0, 0, 0, 4, 0, 0, 0, 4,
+    ]).toString('base64');
+    ctrl.processOutput(`\x1b_Ga=T,f=100,i=1;${png}\x1b\\`);
+    terminalCache.set('__test-kitty-push__', { kittyGraphics: ctrl, terminal: { options: { windowOptions: { getWinSizePixels: true, getCellSizePixels: true } } }, isMirror: false, kittyOwnerMounted: true });
+    const setConfigValue = jest.fn();
+    (global as any).window.electronAPI = { setConfigValue };
+
+    try {
+      expect(ctrl.isEnabled).toBe(true);
+      expect(ctrl.imageCount).toBe(1);
+      expect(ctrl.placementCount).toBe(1);
+      const state = settingsReducer(undefined, setKittyGraphics(false));
+      expect(state.kittyGraphics).toBe(false);
+      expect(setConfigValue).toHaveBeenCalledWith('kittyGraphics', false);
+      expect(ctrl.isEnabled).toBe(false);
+      expect(ctrl.imageCount).toBe(0);
+      expect(ctrl.placementCount).toBe(0);
+      expect(terminalCache.get('__test-kitty-push__').terminal.options.windowOptions).toEqual({});
+    } finally {
+      ctrl.dispose();
+      terminalCache.delete('__test-kitty-push__');
+    }
+  });
+});
+
+describe('settingsSlice sixelGraphics (Plan 074)', () => {
+  beforeEach(() => {
+    (global as any).window = (global as any).window || {};
+  });
+
+  afterEach(() => {
+    if ((global as any).window) delete (global as any).window.electronAPI;
+  });
+
+  it('defaults to true', () => {
+    const state = settingsReducer(undefined, { type: '@@INIT' } as any);
+    expect(state.sixelGraphics).toBe(true);
+  });
+
+  it('updates state, persists via setConfigValue, clears Sixel, and keeps windowOptions when Kitty is still on', () => {
+    const { terminalCache, KittyGraphicsController, SixelGraphicsController } = require('@termflow/terminal-core');
+    const kitty = new KittyGraphicsController({ enabled: true });
+    const sixel = new SixelGraphicsController({ enabled: true, encodeUrl: () => 'blob:sixel-settings' });
+    const fakeTerm = {
+      cols: 40,
+      rows: 10,
+      buffer: { active: { type: 'normal', baseY: 0, cursorY: 0, cursorX: 0, viewportY: 0, length: 10, getLine: () => undefined } },
+      registerMarker: () => ({ line: 0, dispose: () => {}, onDispose: () => ({ dispose: () => {} }) }),
+      element: null,
+    };
+    sixel.attach(fakeTerm);
+    sixel.handleDcs('"1;1;10;20#1@', [0, 1, 0]);
+    terminalCache.set('__test-sixel-push__', {
+      kittyGraphics: kitty,
+      sixelGraphics: sixel,
+      terminal: { options: { windowOptions: { getWinSizePixels: true, getCellSizePixels: true } } },
+      isMirror: false,
+      kittyOwnerMounted: true,
+    });
+    const setConfigValue = jest.fn();
+    (global as any).window.electronAPI = { setConfigValue };
+
+    try {
+      expect(sixel.imageCount).toBe(1);
+      const state = settingsReducer(undefined, setSixelGraphics(false));
+      expect(state.sixelGraphics).toBe(false);
+      expect(setConfigValue).toHaveBeenCalledWith('sixelGraphics', false);
+      expect(sixel.isEnabled).toBe(false);
+      expect(sixel.imageCount).toBe(0);
+      expect(sixel.placementCount).toBe(0);
+      // Kitty is still enabled, so CSI 14t/16t windowOptions MUST remain enabled.
+      expect(terminalCache.get('__test-sixel-push__').terminal.options.windowOptions).toEqual({
+        getWinSizePixels: true,
+        getCellSizePixels: true,
+      });
+    } finally {
+      kitty.dispose();
+      sixel.dispose();
+      terminalCache.delete('__test-sixel-push__');
+    }
   });
 });

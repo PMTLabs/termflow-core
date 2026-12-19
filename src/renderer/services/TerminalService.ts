@@ -16,6 +16,7 @@ import { reassertOwnerAfterSpawn } from './paneOwnership';
 import { reassertLabelAfterSpawn } from './terminalLabelSync';
 import { reassertTitleColorAfterSpawn } from './terminalTitleColorSync';
 import type { KeyboardProtocolStateData, PromptGate } from '@termflow/terminal-core';
+import { terminalCache } from '@termflow/terminal-core';
 
 export type HostWaitState = 'waiting' | 'retry' | undefined;
 
@@ -920,6 +921,21 @@ export class TerminalServiceClass {
     this.keyboardProtocolHandoff.delete(terminalId);
     this.owedSshLaunches.delete(terminalId);
     this.startupSshPanes.delete(terminalId);
+    // Plan 073 (F4, F10): immediately mute Kitty & CSI 14t/16t replies and disable
+    // Kitty decoding on the detached source cache entry so Window A stops answering
+    // queries and stops decoding Window B's images.
+    const cached = terminalCache.get(terminalId);
+    if (cached) {
+      cached.kittyOwnerMounted = false;
+      cached.kittyDetached = true;
+      if (cached.terminal?.options) {
+        cached.terminal.options.windowOptions = {};
+      }
+      cached.kittyGraphics?.setEnabled(false);
+      cached.kittyGraphics?.detach();
+      cached.sixelGraphics?.setEnabled(false);
+      cached.sixelGraphics?.detach();
+    }
     console.log(`TerminalService: Detached terminal ${terminalId} (PTY left running)`);
   }
 

@@ -180,13 +180,13 @@ mod tests {
         // Both queries in one read: ONE batch, cursor report first, flagged as both.
         assert_eq!(
             replies_for(&[b"\x1b[1t\x1b[6n\x1b[c\x1b[?1004h"]),
-            vec![([cursor.as_slice(), b"\x1b[?1;2c"].concat(), true, true)]
+            vec![([cursor.as_slice(), b"\x1b[?62;4;22c"].concat(), true, true)]
         );
         // Split across reads: the cursor report is due first and is NOT a DA1 answer (the host sets
         // its "DA1 requested" flag from `da1` alone); the DA1 answer follows, without the cursor flag.
         assert_eq!(
             replies_for(&[b"\x1b[1t\x1b[6n", b"\x1b[c\x1b[?1004h"]),
-            vec![(cursor.clone(), true, false), (b"\x1b[?1;2c".to_vec(), false, true)]
+            vec![(cursor.clone(), true, false), (b"\x1b[?62;4;22c".to_vec(), false, true)]
         );
     }
 

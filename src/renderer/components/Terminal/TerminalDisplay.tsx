@@ -607,6 +607,10 @@ export const TerminalDisplay: React.FC<TerminalDisplayProps> = ({
       smartCopy: () => !isMac && store.getState().settings.smartCtrlC,
       // Live each keypress so the Settings toggle applies without remount.
       enhancedKeyboard: () => store.getState().settings.enhancedKeyboard,
+      // Plan 073: Kitty Graphics Protocol rendering (live-pushed on toggle via setKittyGraphicsGlobally).
+      kittyGraphics: () => store.getState().settings.kittyGraphics,
+      // Plan 074: Sixel Graphics Protocol rendering & DA1 attribute 4 (live-pushed via setSixelGraphicsGlobally).
+      sixelGraphics: () => store.getState().settings.sixelGraphics,
       // Backlog 011: command-history suggestions. Live getter (toggle without
       // remount); popup events routed through the ref to the hook.
       commandSuggestions: () => store.getState().settings.commandSuggestions,

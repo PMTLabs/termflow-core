@@ -27,7 +27,14 @@ import type {
   PromptMarkKind,
   PromptMarkState,
 } from './types';
-import { terminalCache, HYDRATION_BUFFER_CAP_BYTES } from './cache';
+import { terminalCache, HYDRATION_BUFFER_CAP_BYTES, flushTerminalLiveWrites, syncWindowOptions } from './cache';
+import { KittyGraphicsController } from './kittyGraphics';
+import { SixelGraphicsController } from './sixelGraphics';
+import {
+  SIXEL_COLOR_REGISTERS,
+  SIXEL_DA1_REPLY,
+  SIXEL_MAX_DIMENSION_PX,
+} from './sixelGraphics/constants';
 import { wireScrollbarArrows } from './scrollbarArrows';
 import type { TerminalCacheEntry } from './cache';
 import { shouldBlockColorOsc, COLOR_OSC_CODES } from './colorGuard';
@@ -2018,6 +2025,18 @@ export class TerminalEngine {
         // fixed 50% blend of foreground toward background, landing ~4.2-4.8:1 on the
         // dark schemes on its own). See docs/guides/001-terminal-color-contrast.md.
         minimumContrastRatio: 4.5,
+        // Plan 073 (F5, F8) / Plan 074: enable CSI 14 t / CSI 16 t pixel & cell-size queries
+        // on non-mirror terminals when either Kitty or Sixel is enabled.
+        windowOptions:
+          !this.opts.mirror &&
+          ((typeof this.opts.kittyGraphics === 'function'
+            ? this.opts.kittyGraphics()
+            : (this.opts.kittyGraphics ?? true)) ||
+            (typeof this.opts.sixelGraphics === 'function'
+              ? this.opts.sixelGraphics()
+              : (this.opts.sixelGraphics ?? true)))
+            ? { getWinSizePixels: true, getCellSizePixels: true }
+            : {},
         ...(windowsPty ? { windowsPty } : {}),
       });
 
@@ -2130,13 +2149,14 @@ export class TerminalEngine {
           if (p.length === 0) { this.kbState.setModifyOtherKeys(0); return false; }
           return false; // not modifyOtherKeys -> let xterm handle
         });
-        // DECSTR soft reset (`CSI ! p`): full keyboard-protocol reset. Some TUIs exit
-        // via soft reset instead of popping their Kitty flags.
+        // DECSTR soft reset (`CSI ! p`): full keyboard-protocol reset + Sixel DECSDM reset.
+        const cacheKeyForProto = this.cacheKey;
         const decstr = term.parser.registerCsiHandler(
           { intermediates: '!', final: 'p' },
           () => {
             this.kbState.reset();
             if (this.isWindowsPlatform()) this.win32State.disable();
+            terminalCache.get(cacheKeyForProto)?.sixelGraphics?.setScrollingDisabled(false);
             return false; // observe only — xterm performs its own soft reset
           },
         );
@@ -2156,10 +2176,15 @@ export class TerminalEngine {
         // stray ?9001h somehow appeared in a byte stream. See design 043 / plan 044.
         const isWin32InputModeParam = (params: (number | number[])[]): boolean =>
           params.some((v) => (Array.isArray(v) ? v[0] : v) === 9001);
+        const isDecsdmParam = (params: (number | number[])[]): boolean =>
+          params.some((v) => (Array.isArray(v) ? v[0] : v) === 80);
         const altEnter = term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
           if (isAltScreenParam(params as (number | number[])[])) this.kbState.clearAltStack();
           if (this.isWindowsPlatform() && isWin32InputModeParam(params as (number | number[])[])) {
             this.win32State.enable();
+          }
+          if (isDecsdmParam(params as (number | number[])[])) {
+            terminalCache.get(cacheKeyForProto)?.sixelGraphics?.setScrollingDisabled(true);
           }
           return false; // observe only — xterm handles the actual mode switch
         });
@@ -2168,9 +2193,104 @@ export class TerminalEngine {
           if (this.isWindowsPlatform() && isWin32InputModeParam(params as (number | number[])[])) {
             this.win32State.disable();
           }
+          if (isDecsdmParam(params as (number | number[])[])) {
+            terminalCache.get(cacheKeyForProto)?.sixelGraphics?.setScrollingDisabled(false);
+          }
           return false;
         });
-        protocolDisposables.push(() => altEnter.dispose(), () => altExit.dispose());
+        // Plan 073 (F3) / Plan 074: full reset (RIS, `ESC c`) clears Kitty & Sixel state
+        // even when arriving on an unmounted/background terminal.
+        const ris = term.parser.registerEscHandler({ final: 'c' }, () => {
+          const cur = terminalCache.get(cacheKeyForProto);
+          cur?.kittyGraphics?.reset();
+          cur?.sixelGraphics?.reset();
+          return false;
+        });
+        // Plan 074: cache-lifetime DA1 (`CSI c`), XTSMGRAPHICS (`CSI ? S`), ED (`CSI J`),
+        // and Sixel DCS (`DCS P1;P2;P3 q ... ST`) handlers. Capture `cacheKeyForProto` only
+        // (never `this`) and emit replies via `cur.broadcastRawWrite` (no new bridge.write).
+        const sendSixelReply = (reply: string): void => {
+          const cur = terminalCache.get(cacheKeyForProto);
+          if (!cur?.processId || !cur.broadcastRawWrite) return;
+          Promise.resolve(cur.broadcastRawWrite(cur.processId, reply)).catch((e: unknown) => {
+            console.warn('terminal-core/engine: Failed to send Sixel reply:', e);
+          });
+        };
+        const da1 = term.parser.registerCsiHandler({ final: 'c' }, (params) => {
+          const p0 = protocolCsiParam(params as (number | number[])[], 0, 0);
+          if (p0 > 0) return false;
+          const cur = terminalCache.get(cacheKeyForProto);
+          if (!cur || cur.isMirror || cur.kittyOwnerMounted !== true || !cur.processId) {
+            return true; // suppress replies on mirrors and detached owners
+          }
+          if (cur.sixelGraphics?.isEnabled) {
+            sendSixelReply(SIXEL_DA1_REPLY);
+            return true;
+          }
+          return false; // delegate to xterm default ESC[?1;2c
+        });
+        const xtsmgraphics = term.parser.registerCsiHandler({ prefix: '?', final: 'S' }, (params) => {
+          const cur = terminalCache.get(cacheKeyForProto);
+          if (!cur || cur.isMirror || cur.kittyOwnerMounted !== true || !cur.processId) {
+            return true;
+          }
+          if (!cur.sixelGraphics?.isEnabled) return false;
+          const pi = protocolCsiParam(params as (number | number[])[], 0, 0);
+          const pa = protocolCsiParam(params as (number | number[])[], 1, 0);
+          if (pa !== 1) return false;
+          if (pi === 1) {
+            sendSixelReply(`\x1b[?1;0;${SIXEL_COLOR_REGISTERS}S`);
+            return true;
+          }
+          if (pi === 2) {
+            const cell = (cur.terminal as unknown as {
+              _core?: { _renderService?: { dimensions?: { css?: { cell?: { width?: number; height?: number } } } } };
+            })?._core?._renderService?.dimensions?.css?.cell;
+            const cw = cell?.width && cell.width > 0 ? cell.width : 9;
+            const ch = cell?.height && cell.height > 0 ? cell.height : 18;
+            const w = Math.min(SIXEL_MAX_DIMENSION_PX, Math.max(1, Math.floor((cur.terminal?.cols ?? 80) * cw)));
+            const h = Math.min(SIXEL_MAX_DIMENSION_PX, Math.max(1, Math.floor((cur.terminal?.rows ?? 24) * ch)));
+            sendSixelReply(`\x1b[?2;0;${w};${h}S`);
+            return true;
+          }
+          return false;
+        });
+        const sixelEd = term.parser.registerCsiHandler({ final: 'J' }, (params) => {
+          const mode = protocolCsiParam(params as (number | number[])[], 0, 0);
+          if (mode === 2 || mode === 3) {
+            terminalCache.get(cacheKeyForProto)?.sixelGraphics?.handleEd(mode);
+          }
+          return false; // observe only — xterm handles erase
+        });
+        const sixelDcs =
+          typeof term.parser?.registerDcsHandler === 'function'
+            ? term.parser.registerDcsHandler({ final: 'q' }, (data, params) => {
+                const cur = terminalCache.get(cacheKeyForProto);
+                if (!cur?.sixelGraphics) return false;
+                return cur.sixelGraphics.handleDcs(data, params as (number | number[])[]);
+              })
+            : null;
+        // Plan 073 (F7) / Plan 074: cache-lifetime onBufferChange so alt-screen exit in a
+        // backgrounded tab still purges alternate-screen placements.
+        const kittyBufferChange =
+          typeof term.buffer?.onBufferChange === 'function'
+            ? term.buffer.onBufferChange((buf) => {
+                const cur = terminalCache.get(cacheKeyForProto);
+                const kind = buf.type === 'alternate' ? 'alternate' : 'normal';
+                cur?.kittyGraphics?.onBufferChange(kind);
+                cur?.sixelGraphics?.onBufferChange(kind);
+              })
+            : null;
+        protocolDisposables.push(
+          () => altEnter.dispose(),
+          () => altExit.dispose(),
+          () => ris.dispose(),
+          () => da1.dispose(),
+          () => xtsmgraphics.dispose(),
+          () => sixelEd.dispose(),
+          () => sixelDcs?.dispose(),
+          () => kittyBufferChange?.dispose(),
+        );
       }
 
       // CRITICAL: fit IMMEDIATELY after open to get the correct size BEFORE data.
@@ -2222,6 +2342,17 @@ export class TerminalEngine {
       // includes; the count therefore stays exact across this replacement, and the
       // budget below sees the wedged context as still spent.
       const orphanReleased = disposeOrphanedWebGLAddon(this.cacheKey);
+      // Plan 073 (F3) / Plan 074: dispose any outgoing Kitty & Sixel controllers when replacing a cache entry.
+      try {
+        cached?.kittyGraphics?.dispose();
+      } catch (e) {
+        console.warn('terminal-core/engine: Error disposing outgoing kittyGraphics:', e);
+      }
+      try {
+        cached?.sixelGraphics?.dispose();
+      } catch (e) {
+        console.warn('terminal-core/engine: Error disposing outgoing sixelGraphics:', e);
+      }
 
       // Load WebGL addon AFTER open (respects the global-disabled flag), and only
       // if the canvas budget has room — design/013 §5.1. Without this gate a
@@ -2231,10 +2362,41 @@ export class TerminalEngine {
       const webglAddon =
         orphanReleased && webglAllowedAtCreation() ? loadWebGLAddon(term, this.cacheKey) : null;
 
+      // Plan 073 (F16): cache-entry-owned Kitty Graphics controller closes over
+      // `cacheKey` only (reads `cur.isMirror` and `cur.broadcastRawWrite` off the live
+      // cache entry at call time — zero stale-engine `this` references).
+      const cacheKey = this.cacheKey;
+      const kittyOpt = this.opts.kittyGraphics;
+      const kittyEnabled = typeof kittyOpt === 'function' ? kittyOpt() : kittyOpt ?? true;
+      const kittyController = new KittyGraphicsController({
+        enabled: kittyEnabled,
+        canReply: () => {
+          const cur = terminalCache.get(cacheKey);
+          return !!cur && !cur.isMirror && cur.kittyOwnerMounted === true && !!cur.processId;
+        },
+        onReply: (reply) => {
+          const cur = terminalCache.get(cacheKey);
+          if (!cur?.processId || !cur.broadcastRawWrite) return;
+          Promise.resolve(cur.broadcastRawWrite(cur.processId, reply)).catch((e: unknown) => {
+            console.warn('terminal-core/engine: Failed to send Kitty reply:', e);
+          });
+        },
+      });
+
+      const sixelOpt = this.opts.sixelGraphics;
+      const sixelEnabled = typeof sixelOpt === 'function' ? sixelOpt() : sixelOpt ?? true;
+      const sixelController = new SixelGraphicsController({
+        enabled: sixelEnabled,
+      });
+
       // Store a fresh cache entry. Preserve Task-4 fields' shape.
       terminalCache.set(this.cacheKey, {
         terminal: term,
         processId: cached?.processId,
+        kittyGraphics: kittyController,
+        sixelGraphics: sixelController,
+        kittyOwnerMounted: true,
+        isMirror: !!this.opts.mirror,
         fitAddon: fit,
         searchAddon,
         webglAddon,
@@ -2444,6 +2606,9 @@ export class TerminalEngine {
       // ROW-only (vertical) resize must still repaint so the wash tracks the new
       // viewport height (without rows here it would drift above the live prompt).
       this.endedRegions?.onResize(cols, rows);
+      const resizeEntry = terminalCache.get(this.cacheKey);
+      resizeEntry?.kittyGraphics?.onResize(cols, rows);
+      resizeEntry?.sixelGraphics?.onResize(cols, rows);
       // Backlog 011: reflow shifts absolute buffer rows, making the capture mark
       // untranslatable. Drop the capture (clean miss) and close the popup rather
       // than risk recording a fragment or anchoring the popup to a stale cell.
@@ -2477,11 +2642,52 @@ export class TerminalEngine {
     // scroll, where the viewport stays pinned to the bottom (viewportY == baseY)
     // and the popup stays correctly anchored — do NOT dismiss for those.
     const scrollDisposable = boundTerm.onScroll(() => {
+      const scrollEntry = terminalCache.get(this.cacheKey);
+      scrollEntry?.kittyGraphics?.onScroll();
+      scrollEntry?.sixelGraphics?.onScroll();
       if (this.suggestState === 'closed') return;
       const buf = boundTerm.buffer.active;
       if (buf.viewportY >= buf.baseY) return;
       this.emitInputLine('');
     });
+
+    // Plan 073 (F5, F7) / Plan 074: attach Kitty & Sixel overlays to the live mounted
+    // terminal, refresh shared windowOptions, and reconcile buffer type on remount.
+    const mountEntry = terminalCache.get(this.cacheKey);
+    if (mountEntry && (mountEntry.kittyGraphics || mountEntry.sixelGraphics)) {
+      mountEntry.kittyOwnerMounted = true;
+      mountEntry.kittyDetached = false;
+      mountEntry.isMirror = !!this.opts.mirror;
+      if (mountEntry.kittyGraphics) {
+        const opt = this.opts.kittyGraphics;
+        const enabledNow = opt !== undefined ? (typeof opt === 'function' ? opt() : opt) : mountEntry.kittyGraphics.isEnabled;
+        mountEntry.kittyGraphics.setEnabled(enabledNow);
+      }
+      if (mountEntry.sixelGraphics) {
+        const sixelOptNow = this.opts.sixelGraphics;
+        const sixelEnabledNow =
+          sixelOptNow !== undefined
+            ? (typeof sixelOptNow === 'function' ? sixelOptNow() : sixelOptNow)
+            : mountEntry.sixelGraphics.isEnabled;
+        mountEntry.sixelGraphics.setEnabled(sixelEnabledNow);
+      }
+      syncWindowOptions(mountEntry);
+      if (boundTerm.buffer?.active) {
+        const kind = boundTerm.buffer.active.type === 'alternate' ? 'alternate' : 'normal';
+        mountEntry.kittyGraphics?.onBufferChange(kind);
+        mountEntry.sixelGraphics?.onBufferChange(kind);
+      }
+      mountEntry.kittyGraphics?.attach(boundTerm);
+      mountEntry.sixelGraphics?.attach(boundTerm);
+    }
+    const kittyRenderDisposable =
+      typeof boundTerm.onRender === 'function'
+        ? boundTerm.onRender(() => {
+            const renderEntry = terminalCache.get(this.cacheKey);
+            renderEntry?.kittyGraphics?.onRender();
+            renderEntry?.sixelGraphics?.onRender();
+          })
+        : null;
 
     // Scrollbar ▲/▼ buttons (plan 046): the patched xterm scrollbar dispatches a bubbling
     // event from inside term.element; this turns each one into scrollLines(±1). It lives in
@@ -3111,6 +3317,7 @@ export class TerminalEngine {
       () => titleDisposable.dispose(),
       () => writeParsedDisposable.dispose(),
       () => scrollDisposable.dispose(),
+      () => kittyRenderDisposable?.dispose(),
       scrollbarArrowsDispose,
       () => searchResultsDisposable.dispose(),
       () => selectionDisposable.dispose(),
@@ -3308,6 +3515,9 @@ export class TerminalEngine {
       this.capture?.cancel();
       if (suggestCacheEntry) {
         suggestCacheEntry.captureMark = null;
+        // Plan 073 (F22) / Plan 074: reset Kitty & Sixel state whenever attach() targets a new processId.
+        suggestCacheEntry.kittyGraphics?.reset();
+        suggestCacheEntry.sixelGraphics?.reset();
       }
       this.suggestState = 'closed';
       this.lastEmittedInput = '';
@@ -3365,6 +3575,8 @@ export class TerminalEngine {
     if (alreadySubscribed && entry.processId !== processId) {
       this.selectionModeOn = false;
       this.savedMouseMode = 'none';
+      entry.kittyGraphics?.reset();
+      entry.sixelGraphics?.reset();
       try {
         entry.dataDisposable?.dispose();
       } catch (e) {
@@ -3573,6 +3785,8 @@ export class TerminalEngine {
           else if (verdict === 'disable') this.win32State.disable();
         }
         term.reset();
+        entry.kittyGraphics?.reset();
+        entry.sixelGraphics?.reset();
         // A restore's replay is placed so the cursor ends on the row ConPTY thinks the prompt is
         // on (`anchorRow`); without one it is written as it comes, as before.
         this.writeHydratedScreen(
@@ -3591,7 +3805,8 @@ export class TerminalEngine {
         // of characters inside one snapshot round trip, so it is left unrepaired rather than
         // guessed at; a repair would need an authoritative resync that this path does not have.
         if (pendingText) {
-          term.write(pendingText);
+          if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText, term);
+          else term.write(pendingText);
         }
         // Record what we painted so mirror resync() can diff against it.
         entry.lastSnapshot = snapshot;
@@ -3604,7 +3819,8 @@ export class TerminalEngine {
         entry.pendingOutput = [];
         entry.pendingOutputBytes = 0;
         if (pendingText) {
-          term.write(pendingText);
+          if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText, term);
+          else term.write(pendingText);
         }
       }
       entry.lastHydratedProcessId = processId;
@@ -3652,6 +3868,8 @@ export class TerminalEngine {
 
       if (historyText) {
         term.reset();
+        entry.kittyGraphics?.reset();
+        entry.sixelGraphics?.reset();
         this.writeHydratedScreen(term, historyText);
       }
       const pendingText = entry.pendingOutput.join('');
@@ -3659,7 +3877,8 @@ export class TerminalEngine {
       entry.pendingOutputBytes = 0;
       // Mirror source 727-729: only append pending that isn't already a suffix of raw.
       if (pendingText && !historyText.endsWith(pendingText)) {
-        term.write(pendingText);
+        if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText, term);
+        else term.write(pendingText);
       }
       entry.lastHydratedProcessId = processId;
     } finally {
@@ -3962,6 +4181,8 @@ export class TerminalEngine {
     }
     if (!result?.blob) return;
     current.terminal.reset();
+    current.kittyGraphics?.reset();
+    current.sixelGraphics?.reset();
     current.terminal.write(result.blob);
     this.opts.onDiag?.(
       () => `[TERM-DIAG] ED3 repair repainted ${result.blob.length}b from backend snapshot`,
@@ -4042,16 +4263,7 @@ export class TerminalEngine {
   // LIVE_WRITE_COALESCE_MS). Re-`get`s the entry by cacheKey so it's correct even
   // after a mount-reuse entry swap and even though the onData sub out-lives this engine.
   private flushLiveWrites(): void {
-    const entry = terminalCache.get(this.cacheKey);
-    if (!entry) return;
-    if (entry.liveWriteTimer != null) {
-      clearTimeout(entry.liveWriteTimer);
-      entry.liveWriteTimer = undefined;
-    }
-    entry.liveWriteFirstAt = undefined;
-    const buf = entry.liveWriteBuf;
-    entry.liveWriteBuf = '';
-    if (buf) entry.terminal.write(buf);
+    flushTerminalLiveWrites(this.cacheKey);
   }
 
   // Coalesce rapid xterm resizes into a single backend PTY resize at the final
@@ -4734,6 +4946,8 @@ export class TerminalEngine {
       if (result.cols > 0 && result.rows > 0 && (t.cols !== result.cols || t.rows !== result.rows)) return;
     }
     t.reset();
+    cur.kittyGraphics?.reset();
+    cur.sixelGraphics?.reset();
     t.write(snapshot);
     cur.lastSnapshot = snapshot;
     if (mode === 'mirror') this.applyMirrorFit();
@@ -4812,6 +5026,9 @@ export class TerminalEngine {
 
   clear(): void {
     this.term?.clear();
+    const clearEntry = terminalCache.get(this.cacheKey);
+    clearEntry?.kittyGraphics?.reset();
+    clearEntry?.sixelGraphics?.reset();
   }
 
   // True when the viewport is pinned to the live tail — same check the End-key
@@ -4919,6 +5136,13 @@ export class TerminalEngine {
     const suggestEntry = terminalCache.get(this.cacheKey);
     if (suggestEntry) {
       suggestEntry.captureMark = this.capture?.getMark() ?? null;
+      // Plan 073 (F4, F5): mute Kitty & CSI replies and detach overlay DOM while unmounted.
+      suggestEntry.kittyOwnerMounted = false;
+      if (suggestEntry.terminal?.options) {
+        suggestEntry.terminal.options.windowOptions = {};
+      }
+      suggestEntry.kittyGraphics?.detach();
+      suggestEntry.sixelGraphics?.detach();
     }
     this.capture = null;
     this.suggestState = 'closed';
@@ -5160,6 +5384,10 @@ export class TerminalEngine {
     // same colours, same single onRender subscription. Moving the memoised layer
     // carries every child region.railEl with it in one DOM operation.
     this.endedRegions?.retargetRail();
+    // Plan 073 (F10) / Plan 074: re-ensure overlay containers & re-measure after relocating term.element.
+    const syncEntry = terminalCache.get(this.cacheKey);
+    syncEntry?.kittyGraphics?.syncContainer();
+    syncEntry?.sixelGraphics?.syncContainer();
 
     // --- R9: restore focus (§5.10) ---
     // Conditional on R1's sample, so a background pane relocated onto canvas
@@ -5267,6 +5495,9 @@ export class TerminalEngine {
       },
       clear: () => {
         this.term?.clear();
+        const menuClearEntry = terminalCache.get(this.cacheKey);
+        menuClearEntry?.kittyGraphics?.reset();
+        menuClearEntry?.sixelGraphics?.reset();
       },
       selectAll: () => {
         this.term?.selectAll();
