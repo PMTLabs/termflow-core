@@ -626,19 +626,39 @@ describe('settingsSlice kittyGraphics (Plan 073 / F9 / F16)', () => {
     expect(state.kittyGraphics).toBe(true);
   });
 
-  it('updates state, persists via setConfigValue, and live-pushes via setKittyGraphicsGlobally', () => {
+  it('updates state, persists via setConfigValue, and clears existing images immediately (F9, F13)', () => {
     const { terminalCache, KittyGraphicsController } = require('@termflow/terminal-core');
     const ctrl = new KittyGraphicsController({ enabled: true });
-    terminalCache.set('__test-kitty-push__', { kittyGraphics: ctrl });
+    const fakeTerm = {
+      cols: 40,
+      rows: 10,
+      buffer: { active: { type: 'normal', baseY: 0, cursorY: 0, cursorX: 0, viewportY: 0, length: 10, getLine: () => undefined } },
+      registerMarker: () => ({ line: 0, dispose: () => {}, onDispose: () => ({ dispose: () => {} }) }),
+      write: (_d: string, cb?: () => void) => cb?.(),
+      element: null,
+    };
+    ctrl.attach(fakeTerm);
+    const png = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+      0, 0, 0, 4, 0, 0, 0, 4,
+    ]).toString('base64');
+    ctrl.processOutput(`\x1b_Ga=T,f=100,i=1;${png}\x1b\\`);
+    terminalCache.set('__test-kitty-push__', { kittyGraphics: ctrl, terminal: { options: { windowOptions: { getWinSizePixels: true, getCellSizePixels: true } } }, isMirror: false, kittyOwnerMounted: true });
     const setConfigValue = jest.fn();
     (global as any).window.electronAPI = { setConfigValue };
 
     try {
       expect(ctrl.isEnabled).toBe(true);
+      expect(ctrl.imageCount).toBe(1);
+      expect(ctrl.placementCount).toBe(1);
       const state = settingsReducer(undefined, setKittyGraphics(false));
       expect(state.kittyGraphics).toBe(false);
       expect(setConfigValue).toHaveBeenCalledWith('kittyGraphics', false);
       expect(ctrl.isEnabled).toBe(false);
+      expect(ctrl.imageCount).toBe(0);
+      expect(ctrl.placementCount).toBe(0);
+      expect(terminalCache.get('__test-kitty-push__').terminal.options.windowOptions).toEqual({});
     } finally {
       ctrl.dispose();
       terminalCache.delete('__test-kitty-push__');

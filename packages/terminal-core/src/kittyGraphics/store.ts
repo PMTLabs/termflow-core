@@ -23,9 +23,11 @@ export interface KittyPlacement {
   anchorRow: number;
   /** Anchor col (0-based column). */
   anchorCol: number;
-  /** Last known 1-based viewport row/col for delete selectors (updated by host). */
+  /** Last known 1-based viewport row/col and cell span for delete selectors (refreshed live before a=d — F4). */
   viewportRow1: number;
   viewportCol1: number;
+  spanCols: number;
+  spanRows: number;
   /** Source crop rectangle in pixels. */
   cropX: number;
   cropY: number;
@@ -49,6 +51,9 @@ export interface KittyStoredImage {
   id: number;
   imageNumber: number;
   decoded: DecodedKittyImage;
+  /** Monotonic creation sequence (used for resolving "newest" image by imageNumber I — F17). */
+  createdSeq: number;
+  /** Monotonic LRU access sequence (updated on a=p, used only for eviction). */
   lastUsedSeq: number;
 }
 
@@ -186,6 +191,11 @@ export class KittyImageStore {
     this.pending = null;
   }
 
+  /** Remove a single placement directly (e.g., when xterm evicts its scrollback marker — F8). */
+  removePlacementByKey(key: number): void {
+    this.placements.delete(key);
+  }
+
   /** Purge all placements on a specific buffer (e.g., on alternate-screen exit). */
   purgeBufferPlacements(buffer: KittyBufferKind): number[] {
     const removed: number[] = [];
@@ -238,6 +248,26 @@ export class KittyImageStore {
           this.cancelPendingChunk();
         } else {
           this.armChunkTimer();
+        }
+        return effects;
+      }
+
+      if (control.malformed) {
+        const reply = this.maybeError(
+          this.pending.control.i ?? 0,
+          this.pending.control.I ?? 0,
+          this.pending.control.p ?? 0,
+          this.pending.control.q ?? 0,
+          'EINVAL:malformed control data',
+        );
+        if (more) {
+          this.pending.discarding = true;
+          this.pending.payload = '';
+          this.pending.discardReply = reply;
+          this.armChunkTimer();
+        } else {
+          effects.reply = reply;
+          this.cancelPendingChunk();
         }
         return effects;
       }
@@ -300,7 +330,7 @@ export class KittyImageStore {
     const more = control.m === 1;
     const action = control.a ?? 't';
     const isDeferred =
-      control.o === 'z' ||
+      control.o !== undefined ||
       control.U === 1 ||
       (control.t !== undefined && control.t !== 'd') ||
       action === 'a' ||
@@ -432,10 +462,18 @@ export class KittyImageStore {
     switch (action) {
       case 'q': {
         const format = control.f ?? 32;
-        const outcome = decodeKittyImage(format, payload, control.s, control.v, {
-          maxDimensionPx: this.maxDimensionPx,
-          maxDecodedBytes: this.maxDecodedBytes,
-        });
+        const outcome = decodeKittyImage(
+          format,
+          payload,
+          control.s,
+          control.v,
+          {
+            maxDimensionPx: this.maxDimensionPx,
+            maxDecodedBytes: this.maxDecodedBytes,
+          },
+          undefined,
+          true, // validateOnly: skip Blob/canvas encoding on a=q probes (F20)
+        );
         if (!outcome.ok) {
           effects.reply = this.maybeError(
             reqId,
@@ -447,8 +485,6 @@ export class KittyImageStore {
           return effects;
         }
         outcome.image.release();
-        // Anonymous image silence does NOT apply to a=q when id/num are queried explicitly;
-        // if caller omits both i and I, keep silent only if neither was given.
         if (quiet === 0 && (reqId > 0 || reqNum > 0)) {
           effects.reply = formatKittyReply(reqId, reqNum, reqPid, 'OK');
         }
@@ -486,11 +522,13 @@ export class KittyImageStore {
           effects.removedPlacementKeys.push(...this.deleteImageAndPlacements(imageId));
         }
 
+        const s = this.seq++;
         this.images.set(imageId, {
           id: imageId,
           imageNumber: reqNum,
           decoded: outcome.image,
-          lastUsedSeq: this.seq++,
+          createdSeq: s,
+          lastUsedSeq: s,
         });
         this.totalDecodedBytes += outcome.image.decodedBytes;
 
@@ -572,8 +610,8 @@ export class KittyImageStore {
             for (const [k, p] of this.placements) {
               if (
                 p.buffer === ctx.buffer &&
-                p.viewportCol1 === ctx.cursorViewportCol1 &&
-                p.viewportRow1 === ctx.cursorViewportRow1
+                this.intersectsCol(p, ctx.cursorViewportCol1) &&
+                this.intersectsRow(p, ctx.cursorViewportRow1)
               ) {
                 matchedKeys.add(k);
                 touchedImageIds.add(p.imageId);
@@ -585,7 +623,11 @@ export class KittyImageStore {
             const x = control.x ?? 1;
             const y = control.y ?? 1;
             for (const [k, p] of this.placements) {
-              if (p.buffer === ctx.buffer && p.viewportCol1 === x && p.viewportRow1 === y) {
+              if (
+                p.buffer === ctx.buffer &&
+                this.intersectsCol(p, x) &&
+                this.intersectsRow(p, y)
+              ) {
                 matchedKeys.add(k);
                 touchedImageIds.add(p.imageId);
               }
@@ -599,8 +641,8 @@ export class KittyImageStore {
             for (const [k, p] of this.placements) {
               if (
                 p.buffer === ctx.buffer &&
-                p.viewportCol1 === x &&
-                p.viewportRow1 === y &&
+                this.intersectsCol(p, x) &&
+                this.intersectsRow(p, y) &&
                 p.z === z
               ) {
                 matchedKeys.add(k);
@@ -611,7 +653,7 @@ export class KittyImageStore {
           }
           case 'r': {
             const minId = control.x ?? 0;
-            const maxId = control.y ?? Number.MAX_SAFE_INTEGER;
+            const maxId = control.y ?? 0;
             for (const [k, p] of this.placements) {
               if (p.imageId >= minId && p.imageId <= maxId) {
                 matchedKeys.add(k);
@@ -628,7 +670,7 @@ export class KittyImageStore {
           case 'x': {
             const x = control.x ?? 1;
             for (const [k, p] of this.placements) {
-              if (p.buffer === ctx.buffer && p.viewportCol1 === x) {
+              if (p.buffer === ctx.buffer && this.intersectsCol(p, x)) {
                 matchedKeys.add(k);
                 touchedImageIds.add(p.imageId);
               }
@@ -638,7 +680,7 @@ export class KittyImageStore {
           case 'y': {
             const y = control.y ?? 1;
             for (const [k, p] of this.placements) {
-              if (p.buffer === ctx.buffer && p.viewportRow1 === y) {
+              if (p.buffer === ctx.buffer && this.intersectsRow(p, y)) {
                 matchedKeys.add(k);
                 touchedImageIds.add(p.imageId);
               }
@@ -729,6 +771,8 @@ export class KittyImageStore {
       anchorCol: ctx.cursorCol,
       viewportRow1: ctx.cursorViewportRow1,
       viewportCol1: ctx.cursorViewportCol1,
+      spanCols: Math.max(1, control.c ?? 1),
+      spanRows: Math.max(1, control.r ?? 1),
       cropX: control.x ?? 0,
       cropY: control.y ?? 0,
       cropW: control.w ?? 0,
@@ -762,13 +806,23 @@ export class KittyImageStore {
     return { placement, removedKeys };
   }
 
+  private intersectsCol(p: KittyPlacement, col1: number): boolean {
+    const span = Math.max(1, p.spanCols);
+    return col1 >= p.viewportCol1 && col1 <= p.viewportCol1 + span - 1;
+  }
+
+  private intersectsRow(p: KittyPlacement, row1: number): boolean {
+    const span = Math.max(1, p.spanRows);
+    return row1 >= p.viewportRow1 && row1 <= p.viewportRow1 + span - 1;
+  }
+
   private resolveImage(id: number, imageNumber: number): KittyStoredImage | undefined {
     if (id > 0) return this.images.get(id);
     if (imageNumber > 0) {
-      // Newest image matching imageNumber I.
+      // Newest image matching imageNumber I (by immutable createdSeq, not LRU lastUsedSeq — F17).
       let best: KittyStoredImage | undefined;
       for (const img of this.images.values()) {
-        if (img.imageNumber === imageNumber && (!best || img.lastUsedSeq > best.lastUsedSeq)) {
+        if (img.imageNumber === imageNumber && (!best || img.createdSeq > best.createdSeq)) {
           best = img;
         }
       }
@@ -836,7 +890,8 @@ export class KittyImageStore {
     quiet: number,
     message: string,
   ): string | null {
-    if (quiet >= 2) return null;
+    // Plan 073 (F6): anonymous requests (no i or I) are ALWAYS silent, even on error.
+    if (quiet >= 2 || (id <= 0 && imageNumber <= 0)) return null;
     return formatKittyReply(id, imageNumber, placementId, message);
   }
 

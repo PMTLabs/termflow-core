@@ -129,7 +129,9 @@ interface AnchorEntry {
   buffer: KittyBufferKind;
   marker: IMarker | null;
   logicalIndex: number;
+  cachedAtLine: number;
   lastLine: number;
+  intentionalDispose: boolean;
   element: HTMLDivElement | null;
   imgEl: HTMLImageElement | null;
 }
@@ -150,32 +152,51 @@ export class KittyImageOverlay {
 
   private getPlacement: (key: number) => KittyPlacement | undefined;
   private getImage: (id: number) => KittyStoredImage | undefined;
+  private onMarkerEvicted?: (key: number) => void;
 
   constructor(
     getPlacement: (key: number) => KittyPlacement | undefined,
     getImage: (id: number) => KittyStoredImage | undefined,
+    onMarkerEvicted?: (key: number) => void,
   ) {
     this.getPlacement = getPlacement;
     this.getImage = getImage;
+    this.onMarkerEvicted = onMarkerEvicted;
   }
 
-  attach(term: Terminal): void {
+  attach(term: Terminal, existingPlacements: KittyPlacement[] = []): void {
     this.term = term;
     this.lastCols = term.cols;
     this.ensureContainer();
+    // Plan 073 (F1): reconcile anchors for any placements added while detached/backgrounded.
+    for (const p of existingPlacements) {
+      if (!this.anchors.has(p.key)) {
+        this.addPlacement(p);
+      }
+    }
     this.schedulePaint();
   }
 
+  /**
+   * Detach DOM nodes for a tab switch while keeping `this.term` and `this.anchors`
+   * alive so background PTY output can continue anchoring new placements (F1).
+   */
   detach(): void {
     if (this.rafId != null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.clearElementsOnly();
     if (this.container && this.container.parentNode) {
       this.container.parentNode.removeChild(this.container);
     }
     this.container = null;
-    this.term = null;
+  }
+
+  private clearElementsOnly(): void {
+    for (const entry of this.anchors.values()) {
+      this.removeElement(entry);
+    }
   }
 
   /** Re-ensure overlay is attached after `relocateTo()` or DOM changes. */
@@ -192,6 +213,8 @@ export class KittyImageOverlay {
     if (this.container && this.container.parentNode) {
       this.container.parentNode.removeChild(this.container);
     }
+    // Plan 073 (F1): drop stale element refs belonging to any discarded container.
+    this.clearElementsOnly();
     const div = document.createElement('div');
     div.className = 'termflow-kitty-overlay';
     div.style.position = 'absolute';
@@ -203,6 +226,22 @@ export class KittyImageOverlay {
     div.style.zIndex = '1';
     screenEl.appendChild(div);
     this.container = div;
+  }
+
+  private bindMarkerDispose(entry: AnchorEntry, marker: IMarker): void {
+    if (typeof marker.onDispose !== 'function') return;
+    marker.onDispose(() => {
+      if (entry.intentionalDispose) return;
+      const current = this.anchors.get(entry.placementKey);
+      if (current && current.marker === marker) {
+        // Plan 073 (F8): marker evicted from scrollback — purge anchor AND store placement
+        // so it can never resurrect at stale `lastLine` on the next paint.
+        this.anchors.delete(entry.placementKey);
+        this.removeElement(current);
+        current.marker = null;
+        this.onMarkerEvicted?.(entry.placementKey);
+      }
+    });
   }
 
   addPlacement(placement: KittyPlacement): void {
@@ -220,28 +259,22 @@ export class KittyImageOverlay {
     } catch {
       marker = null;
     }
-    const logicalIndex = logicalIndexOfRow(this.term, placement.anchorRow);
+    const lineNow = marker && marker.line >= 0 ? marker.line : placement.anchorRow;
+    const logicalIndex = logicalIndexOfRow(this.term, lineNow);
 
     const entry: AnchorEntry = {
       placementKey: placement.key,
       buffer: placement.buffer,
       marker,
       logicalIndex,
-      lastLine: marker?.line ?? placement.anchorRow,
+      cachedAtLine: lineNow,
+      lastLine: lineNow,
+      intentionalDispose: false,
       element: null,
       imgEl: null,
     };
 
-    if (marker && typeof marker.onDispose === 'function') {
-      marker.onDispose(() => {
-        // Evicted from scrollback or cleared by xterm.
-        const current = this.anchors.get(placement.key);
-        if (current && current.marker === marker) {
-          this.removeElement(current);
-          current.marker = null;
-        }
-      });
-    }
+    if (marker) this.bindMarkerDispose(entry, marker);
 
     this.anchors.set(placement.key, entry);
     this.ensureContainer();
@@ -253,6 +286,7 @@ export class KittyImageOverlay {
     if (!entry) return;
     this.anchors.delete(key);
     if (entry.marker) {
+      entry.intentionalDispose = true;
       try {
         entry.marker.dispose();
       } catch {
@@ -270,6 +304,48 @@ export class KittyImageOverlay {
   clearAll(): void {
     for (const key of Array.from(this.anchors.keys())) {
       this.removePlacement(key);
+    }
+  }
+
+  /**
+   * Synchronously refresh live 1-based viewport coordinates and resolved cell spans
+   * for all placements before `a=d` spatial deletion runs (F4).
+   */
+  refreshLiveCoords(): void {
+    const term = this.term;
+    if (!term || this.disposed) return;
+    const buf = term.buffer?.active;
+    if (!buf) return;
+    const activeKind: KittyBufferKind = buf.type === 'alternate' ? 'alternate' : 'normal';
+    const cell = readCellMetrics(term);
+    const viewportY = buf.viewportY;
+
+    for (const entry of this.anchors.values()) {
+      const placement = this.getPlacement(entry.placementKey);
+      const image = placement ? this.getImage(placement.imageId) : undefined;
+      if (!placement || !image || placement.buffer !== activeKind) continue;
+
+      if (entry.marker && entry.marker.line >= 0) {
+        if (entry.marker.line !== entry.cachedAtLine) {
+          entry.logicalIndex = logicalIndexOfRow(term, entry.marker.line);
+          entry.cachedAtLine = entry.marker.line;
+        }
+        entry.lastLine = entry.marker.line;
+      }
+      const absRow = entry.marker && entry.marker.line >= 0 ? entry.marker.line : entry.lastLine;
+      placement.viewportRow1 = absRow - viewportY + 1;
+      placement.viewportCol1 = placement.anchorCol + 1;
+      const dims = computeDisplayCells(
+        image.decoded.width,
+        image.decoded.height,
+        placement.cropW,
+        placement.cropH,
+        placement.cols,
+        placement.rows,
+        cell,
+      );
+      placement.spanCols = dims.cols;
+      placement.spanRows = dims.rows;
     }
   }
 
@@ -295,12 +371,14 @@ export class KittyImageOverlay {
       const newAbsRow = rowForLogicalIndex(term, entry.logicalIndex);
       if (newAbsRow < 0) continue;
       if (entry.marker) {
+        entry.intentionalDispose = true;
         try {
           entry.marker.dispose();
         } catch {
           // ignore
         }
       }
+      entry.intentionalDispose = false;
       try {
         entry.marker = typeof term.registerMarker === 'function'
           ? term.registerMarker(newAbsRow - cursorAbs) ?? null
@@ -308,7 +386,10 @@ export class KittyImageOverlay {
       } catch {
         entry.marker = null;
       }
-      entry.lastLine = entry.marker?.line ?? newAbsRow;
+      if (entry.marker) this.bindMarkerDispose(entry, entry.marker);
+      const lineNow = entry.marker && entry.marker.line >= 0 ? entry.marker.line : newAbsRow;
+      entry.lastLine = lineNow;
+      entry.cachedAtLine = lineNow;
     }
   }
 
@@ -352,6 +433,10 @@ export class KittyImageOverlay {
       }
 
       const absRow = entry.marker && entry.marker.line >= 0 ? entry.marker.line : entry.lastLine;
+      if (entry.marker && entry.marker.line >= 0 && entry.marker.line !== entry.cachedAtLine) {
+        entry.logicalIndex = logicalIndexOfRow(term, entry.marker.line);
+        entry.cachedAtLine = entry.marker.line;
+      }
       entry.lastLine = absRow;
       const vpRow0 = absRow - viewportY;
       // Keep placement's cached 1-based viewport coords fresh for a=d selectors.
@@ -367,6 +452,8 @@ export class KittyImageOverlay {
         placement.rows,
         cell,
       );
+      placement.spanCols = dims.cols;
+      placement.spanRows = dims.rows;
 
       const leftPx = placement.anchorCol * cell.width + placement.offsetX;
       const topPx = vpRow0 * cell.height + placement.offsetY;
@@ -377,7 +464,8 @@ export class KittyImageOverlay {
         continue;
       }
 
-      if (!entry.element) {
+      if (!entry.element || entry.element.parentElement !== container) {
+        if (entry.element) this.removeElement(entry);
         const wrapper = document.createElement('div');
         wrapper.className = 'termflow-kitty-image';
         wrapper.style.position = 'absolute';

@@ -10,9 +10,9 @@ export interface DecodedKittyImage {
   height: number;
   /** Estimated decoded RGBA byte footprint (`width * height * 4`). */
   decodedBytes: number;
-  /** Renderable source URL (Blob object URL or data URL). Null in headless/test environments without URL/Blob. */
+  /** Renderable source URL (Blob object URL or data URL). Null when validateOnly or headless. */
   src: string | null;
-  /** Release function to revoke object URLs / close bitmaps; idempotent. */
+  /** Release function to revoke object URLs; idempotent. */
   release: () => void;
 }
 
@@ -150,6 +150,7 @@ export function decodeKittyImage(
   heightParam?: number,
   limits: DecodeLimits = {},
   isCancelled?: () => boolean,
+  validateOnly: boolean = false,
 ): KittyDecodeOutcome {
   if (format !== 100 && format !== 24 && format !== 32) {
     return { ok: false, code: 'ENOTSUP', message: `unsupported format f=${format}` };
@@ -170,6 +171,18 @@ export function decodeKittyImage(
     if ('ok' in check) return check;
     if (isCancelled?.()) {
       return { ok: false, code: 'EINVAL', message: 'transfer cancelled' };
+    }
+    if (validateOnly) {
+      return {
+        ok: true,
+        image: {
+          width: ihdr.width,
+          height: ihdr.height,
+          decodedBytes: check.decodedBytes,
+          src: null,
+          release: () => undefined,
+        },
+      };
     }
     const { src, release } = createBlobUrl(raw, 'image/png');
     if (isCancelled?.()) {
@@ -213,7 +226,7 @@ export function decodeKittyImage(
   let src: string | null = null;
   let release = () => undefined;
 
-  if (typeof document !== 'undefined') {
+  if (!validateOnly && typeof document !== 'undefined') {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;

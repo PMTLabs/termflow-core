@@ -2019,12 +2019,15 @@ export class TerminalEngine {
         // fixed 50% blend of foreground toward background, landing ~4.2-4.8:1 on the
         // dark schemes on its own). See docs/guides/001-terminal-color-contrast.md.
         minimumContrastRatio: 4.5,
-        // Plan 073 (F8): enable CSI 14 t / CSI 16 t pixel & cell-size queries on
-        // non-mirror terminals so Kitty CLI tools (icat, yazi, chafa, viu, timg)
-        // get accurate sizes even when ConPTY reports 0x0 in TIOCGWINSZ.
-        ...(!this.opts.mirror
-          ? { windowOptions: { getWinSizePixels: true, getCellSizePixels: true } }
-          : {}),
+        // Plan 073 (F5, F8): enable CSI 14 t / CSI 16 t pixel & cell-size queries only
+        // on non-mirror terminals when kittyGraphics is enabled.
+        windowOptions:
+          !this.opts.mirror &&
+          (typeof this.opts.kittyGraphics === 'function'
+            ? this.opts.kittyGraphics()
+            : (this.opts.kittyGraphics ?? true))
+            ? { getWinSizePixels: true, getCellSizePixels: true }
+            : {},
         ...(windowsPty ? { windowsPty } : {}),
       });
 
@@ -2183,7 +2186,23 @@ export class TerminalEngine {
           terminalCache.get(this.cacheKey)?.kittyGraphics?.reset();
           return false;
         });
-        protocolDisposables.push(() => altEnter.dispose(), () => altExit.dispose(), () => ris.dispose());
+        // Plan 073 (F7): cache-lifetime onBufferChange so alt-screen exit in a
+        // backgrounded tab still purges alternate-screen placements.
+        const cacheKeyForBuffer = this.cacheKey;
+        const kittyBufferChange =
+          typeof term.buffer?.onBufferChange === 'function'
+            ? term.buffer.onBufferChange((buf) => {
+                terminalCache.get(cacheKeyForBuffer)?.kittyGraphics?.onBufferChange(
+                  buf.type === 'alternate' ? 'alternate' : 'normal',
+                );
+              })
+            : null;
+        protocolDisposables.push(
+          () => altEnter.dispose(),
+          () => altExit.dispose(),
+          () => ris.dispose(),
+          () => kittyBufferChange?.dispose(),
+        );
       }
 
       // CRITICAL: fit IMMEDIATELY after open to get the correct size BEFORE data.
@@ -2250,20 +2269,22 @@ export class TerminalEngine {
       const webglAddon =
         orphanReleased && webglAllowedAtCreation() ? loadWebGLAddon(term, this.cacheKey) : null;
 
-      // Plan 073: create cache-entry-owned Kitty Graphics controller so image state
-      // and chunk buffers survive remounts and relocation without stale-engine closures.
+      // Plan 073 (F16): cache-entry-owned Kitty Graphics controller closes over
+      // `cacheKey` only (reads `cur.isMirror` and `cur.broadcastRawWrite` off the live
+      // cache entry at call time — zero stale-engine `this` references).
+      const cacheKey = this.cacheKey;
       const kittyOpt = this.opts.kittyGraphics;
       const kittyEnabled = typeof kittyOpt === 'function' ? kittyOpt() : kittyOpt ?? true;
       const kittyController = new KittyGraphicsController({
         enabled: kittyEnabled,
         canReply: () => {
-          const cur = terminalCache.get(this.cacheKey);
-          return !!cur && !this.opts.mirror && cur.kittyOwnerMounted === true && !!cur.processId;
+          const cur = terminalCache.get(cacheKey);
+          return !!cur && !cur.isMirror && cur.kittyOwnerMounted === true && !!cur.processId;
         },
         onReply: (reply) => {
-          const cur = terminalCache.get(this.cacheKey);
-          if (!cur?.processId) return;
-          Promise.resolve(this.bridge.write(cur.processId, reply)).catch((e: unknown) => {
+          const cur = terminalCache.get(cacheKey);
+          if (!cur?.processId || !cur.broadcastRawWrite) return;
+          Promise.resolve(cur.broadcastRawWrite(cur.processId, reply)).catch((e: unknown) => {
             console.warn('terminal-core/engine: Failed to send Kitty reply:', e);
           });
         },
@@ -2275,6 +2296,7 @@ export class TerminalEngine {
         processId: cached?.processId,
         kittyGraphics: kittyController,
         kittyOwnerMounted: true,
+        isMirror: !!this.opts.mirror,
         fitAddon: fit,
         searchAddon,
         webglAddon,
@@ -2525,14 +2547,25 @@ export class TerminalEngine {
       this.emitInputLine('');
     });
 
-    // Plan 073: attach Kitty overlay to the live mounted terminal and sync on
-    // render/zoom and buffer switches (purging alt-screen placements on exit).
+    // Plan 073 (F5, F7): attach Kitty overlay to the live mounted terminal,
+    // refresh windowOptions, and reconcile buffer type on remount.
     const mountEntry = terminalCache.get(this.cacheKey);
     if (mountEntry?.kittyGraphics) {
       mountEntry.kittyOwnerMounted = true;
+      mountEntry.isMirror = !!this.opts.mirror;
       const opt = this.opts.kittyGraphics;
-      if (opt !== undefined) {
-        mountEntry.kittyGraphics.setEnabled(typeof opt === 'function' ? opt() : opt);
+      const enabledNow = opt !== undefined ? (typeof opt === 'function' ? opt() : opt) : mountEntry.kittyGraphics.isEnabled;
+      mountEntry.kittyGraphics.setEnabled(enabledNow);
+      if (boundTerm.options) {
+        boundTerm.options.windowOptions =
+          enabledNow && !mountEntry.isMirror
+            ? { getWinSizePixels: true, getCellSizePixels: true }
+            : {};
+      }
+      if (boundTerm.buffer?.active) {
+        mountEntry.kittyGraphics.onBufferChange(
+          boundTerm.buffer.active.type === 'alternate' ? 'alternate' : 'normal',
+        );
       }
       mountEntry.kittyGraphics.attach(boundTerm);
     }
@@ -2540,14 +2573,6 @@ export class TerminalEngine {
       typeof boundTerm.onRender === 'function'
         ? boundTerm.onRender(() => {
             terminalCache.get(this.cacheKey)?.kittyGraphics?.onRender();
-          })
-        : null;
-    const kittyBufferDisposable =
-      typeof boundTerm.buffer?.onBufferChange === 'function'
-        ? boundTerm.buffer.onBufferChange((buf) => {
-            terminalCache.get(this.cacheKey)?.kittyGraphics?.onBufferChange(
-              buf.type === 'alternate' ? 'alternate' : 'normal',
-            );
           })
         : null;
 
@@ -3180,7 +3205,6 @@ export class TerminalEngine {
       () => writeParsedDisposable.dispose(),
       () => scrollDisposable.dispose(),
       () => kittyRenderDisposable?.dispose(),
-      () => kittyBufferDisposable?.dispose(),
       scrollbarArrowsDispose,
       () => searchResultsDisposable.dispose(),
       () => selectionDisposable.dispose(),
@@ -3378,6 +3402,8 @@ export class TerminalEngine {
       this.capture?.cancel();
       if (suggestCacheEntry) {
         suggestCacheEntry.captureMark = null;
+        // Plan 073 (F22): reset Kitty state whenever attach() targets a new processId.
+        suggestCacheEntry.kittyGraphics?.reset();
       }
       this.suggestState = 'closed';
       this.lastEmittedInput = '';
@@ -3663,7 +3689,7 @@ export class TerminalEngine {
         // of characters inside one snapshot round trip, so it is left unrepaired rather than
         // guessed at; a repair would need an authoritative resync that this path does not have.
         if (pendingText) {
-          if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText);
+          if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText, term);
           else term.write(pendingText);
         }
         // Record what we painted so mirror resync() can diff against it.
@@ -3677,7 +3703,7 @@ export class TerminalEngine {
         entry.pendingOutput = [];
         entry.pendingOutputBytes = 0;
         if (pendingText) {
-          if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText);
+          if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText, term);
           else term.write(pendingText);
         }
       }
@@ -3734,7 +3760,7 @@ export class TerminalEngine {
       entry.pendingOutputBytes = 0;
       // Mirror source 727-729: only append pending that isn't already a suffix of raw.
       if (pendingText && !historyText.endsWith(pendingText)) {
-        if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText);
+        if (entry.kittyGraphics) entry.kittyGraphics.processOutput(pendingText, term);
         else term.write(pendingText);
       }
       entry.lastHydratedProcessId = processId;
@@ -4989,8 +5015,11 @@ export class TerminalEngine {
     const suggestEntry = terminalCache.get(this.cacheKey);
     if (suggestEntry) {
       suggestEntry.captureMark = this.capture?.getMark() ?? null;
-      // Plan 073 (F4): mute replies and detach overlay while unmounted/detached.
+      // Plan 073 (F4, F5): mute Kitty & CSI replies and detach overlay DOM while unmounted.
       suggestEntry.kittyOwnerMounted = false;
+      if (suggestEntry.terminal?.options) {
+        suggestEntry.terminal.options.windowOptions = {};
+      }
       suggestEntry.kittyGraphics?.detach();
     }
     this.capture = null;

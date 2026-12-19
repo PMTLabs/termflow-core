@@ -59,12 +59,18 @@ export interface KittyControlParams {
 
 export type KittyStreamSegment =
   | { type: 'text'; data: string }
-  | { type: 'apc'; control: KittyControlParams; payload: string };
+  | { type: 'apc'; control: KittyControlParams; payload: string }
+  | { type: 'apc-abort' };
 
-const INT_KEYS = new Set([
-  'f', 's', 'v', 'm', 'i', 'I', 'p', 'x', 'y', 'w', 'h', 'X', 'Y', 'c', 'r', 'z', 'q', 'C', 'U',
+const SIGNED_INT_KEYS = new Set(['z']);
+const UINT_KEYS = new Set([
+  'f', 's', 'v', 'm', 'i', 'I', 'p', 'x', 'y', 'w', 'h', 'X', 'Y', 'c', 'r', 'q', 'C', 'U',
 ]);
 const STR_KEYS = new Set(['a', 't', 'o', 'd']);
+
+const UINT32_MAX = 0xffffffff;
+const INT32_MIN = -2147483648;
+const INT32_MAX = 2147483647;
 
 const ESC = 0x1b;
 const UNDERSCORE = 0x5f; // '_'
@@ -90,13 +96,25 @@ export function parseKittyControl(raw: string): KittyControlParams {
     const val = part.slice(eq + 1);
     if (STR_KEYS.has(key)) {
       (out as Record<string, unknown>)[key] = val;
-    } else if (INT_KEYS.has(key)) {
+    } else if (SIGNED_INT_KEYS.has(key)) {
       if (!/^-?\d+$/.test(val)) {
         out.malformed = true;
         continue;
       }
       const n = Number(val);
-      if (!Number.isSafeInteger(n)) {
+      if (!Number.isSafeInteger(n) || n < INT32_MIN || n > INT32_MAX) {
+        out.malformed = true;
+        continue;
+      }
+      (out as Record<string, unknown>)[key] = n;
+    } else if (UINT_KEYS.has(key)) {
+      // Plan 073 (F9): all non-z integer keys are unsigned 32-bit in the Kitty spec.
+      if (!/^\d+$/.test(val)) {
+        out.malformed = true;
+        continue;
+      }
+      const n = Number(val);
+      if (!Number.isSafeInteger(n) || n < 0 || n > UINT32_MAX) {
         out.malformed = true;
         continue;
       }
@@ -293,8 +311,9 @@ export class KittyApcFilter {
             i++;
             textStart = i;
           } else if (stop === CAN || stop === SUB) {
-            // Abort truncated APC and resync immediately.
+            // Abort truncated APC and notify store so any open m=1 transfer clears (F18).
             resetApcBuffers();
+            segments.push({ type: 'apc-abort' });
             this.state = ScanState.NORMAL;
             i++;
             textStart = i;
@@ -321,8 +340,9 @@ export class KittyApcFilter {
             i++;
             textStart = i;
           } else if (stop === CAN || stop === SUB) {
-            // Abort truncated APC and resync immediately.
+            // Abort truncated APC and notify store so any open m=1 transfer clears (F18).
             resetApcBuffers();
+            segments.push({ type: 'apc-abort' });
             this.state = ScanState.NORMAL;
             i++;
             textStart = i;
@@ -340,8 +360,9 @@ export class KittyApcFilter {
             i++;
             textStart = i;
           } else {
-            // Interrupted APC (e.g. ESC [ or new ESC _): abort malformed APC and re-dispatch.
+            // Interrupted APC (e.g. ESC [ or new ESC _): abort malformed APC, notify store, and re-dispatch (F18).
             resetApcBuffers();
+            segments.push({ type: 'apc-abort' });
             if (code === UNDERSCORE) {
               this.state = ScanState.APC_START;
               i++;

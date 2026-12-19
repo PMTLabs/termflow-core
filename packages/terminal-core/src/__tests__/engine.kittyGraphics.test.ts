@@ -82,14 +82,14 @@ describe('TerminalEngine Kitty Graphics integration (T5)', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    emit(`\x1b_Ga=q,i=7;${pngB64(4, 4)}\x1b\\`);
+    emit(`\x1b_Ga=q,f=100,i=7;${pngB64(4, 4)}\x1b\\`);
     flushTerminalLiveWrites('k-mirror');
     expect(write).not.toHaveBeenCalled();
 
     engine.unmount();
   });
 
-  it('suppresses replies after unmount (detached source window) (F4)', async () => {
+  it('suppresses replies after unmount (detached source window) (F4, F11)', async () => {
     const { bridge, write, emit } = makeBridge();
     const engine = new TerminalEngine(bridge, { cacheKey: 'k-detach', kittyGraphics: true });
     engine.mount(makeContainer());
@@ -98,7 +98,7 @@ describe('TerminalEngine Kitty Graphics integration (T5)', () => {
     await Promise.resolve();
 
     engine.unmount();
-    emit(`\x1b_Ga=q,i=99;${pngB64(4, 4)}\x1b\\`);
+    emit(`\x1b_Ga=q,f=100,i=99;${pngB64(4, 4)}\x1b\\`);
     flushTerminalLiveWrites('k-detach');
     expect(write).not.toHaveBeenCalled();
   });

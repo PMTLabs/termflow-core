@@ -76,13 +76,13 @@ describe('KittyGraphicsController', () => {
     const line0 = term.buffer.active.getLine(0)?.translateToString(true);
     const line2 = term.buffer.active.getLine(2)?.translateToString(true);
     expect(line0).toBe('LINE1');
-    expect(line2).toContain('AFTER');
+    expect(line2).toBe('          AFTER');
 
     ctrl.dispose();
     term.dispose();
   });
 
-  it('suppresses replies when canReply() returns false (mirror/detached) (F4)', async () => {
+  it('suppresses replies when canReply() returns false (mirror/detached) (F4, F11)', async () => {
     const term = new Terminal({ cols: 40, rows: 10, allowProposedApi: true });
     const replies: string[] = [];
     const ctrl = new KittyGraphicsController({
@@ -92,7 +92,7 @@ describe('KittyGraphicsController', () => {
     });
     ctrl.attach(term);
 
-    ctrl.processOutput(`\x1b_Ga=q,i=9;${pngB64(4, 4)}\x1b\\`);
+    ctrl.processOutput(`\x1b_Ga=q,f=100,i=9;${pngB64(4, 4)}\x1b\\`);
     await flushXterm(term);
     expect(replies).toEqual([]);
 
@@ -119,20 +119,27 @@ describe('KittyGraphicsController', () => {
     term.dispose();
   });
 
-  it('purges alternate-screen placements when exiting to normal buffer (F10)', async () => {
+  it('purges alternate-screen placements on exit while keeping normal-buffer placements (F10, F15)', async () => {
     const term = new Terminal({ cols: 40, rows: 10, allowProposedApi: true });
     const ctrl = new KittyGraphicsController({ enabled: true });
     ctrl.attach(term);
 
+    // Normal buffer placement
+    ctrl.processOutput(`\x1b_Ga=T,f=100,i=1;${pngB64(4, 4)}\x1b\\`);
+    await flushXterm(term);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctrl.placementCount).toBe(1);
+
+    // Enter alt screen and add an alt placement
     term.write('\x1b[?1049h');
     await flushXterm(term);
     ctrl.processOutput(`\x1b_Ga=T,f=100,i=2;${pngB64(4, 4)}\x1b\\`);
     await flushXterm(term);
     await new Promise((r) => setTimeout(r, 10));
-    expect(ctrl.placementCount).toBe(1);
+    expect(ctrl.placementCount).toBe(2);
 
     ctrl.onBufferChange('normal');
-    expect(ctrl.placementCount).toBe(0);
+    expect(ctrl.placementCount).toBe(1);
 
     ctrl.dispose();
     term.dispose();

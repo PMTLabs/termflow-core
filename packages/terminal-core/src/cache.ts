@@ -35,6 +35,8 @@ export interface TerminalCacheEntry {
   // and whether an active owning engine is currently mounted (suppresses replies when detached).
   kittyGraphics?: KittyGraphicsController;
   kittyOwnerMounted?: boolean;
+  /** Whether this cache entry is a read-only mirror (`terminal-monitor`); never enables CSI 14t/16t or replies (F5, F16). */
+  isMirror?: boolean;
   // Declared now; consumed by Task 4 (R1 output delivery).
   processId?: string;
   fitAddon: FitAddon;
@@ -599,6 +601,14 @@ export const setAgentColorLock = (terminalIds: string[], locked: boolean): void 
 export const setKittyGraphicsGlobally = (enabled: boolean): void => {
   for (const entry of terminalCache.values()) {
     entry.kittyGraphics?.setEnabled(enabled);
+    // Plan 073 (F5): gate CSI 14 t / CSI 16 t windowOptions alongside kittyGraphics,
+    // while keeping read-only mirror terminals permanently disabled.
+    if (entry.terminal?.options) {
+      entry.terminal.options.windowOptions =
+        enabled && !entry.isMirror && entry.kittyOwnerMounted !== false
+          ? { getWinSizePixels: true, getCellSizePixels: true }
+          : {};
+    }
   }
 };
 
@@ -668,20 +678,31 @@ export const drainTerminalWrites = (
     }
   }, timeoutMs);
 
-  try {
-    entry.terminal.write('', () => {
+  const finish = () => {
+    try {
+      entry.terminal.write('', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          callback();
+        }
+      });
+    } catch {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
         callback();
       }
-    });
-  } catch {
-    if (!settled) {
-      settled = true;
-      clearTimeout(timer);
-      callback();
     }
+  };
+
+  // Plan 073 (F21): await Kitty FIFO segment queue drain before issuing xterm sentinel.
+  if (entry.kittyGraphics?.hasPendingSegments()) {
+    entry.kittyGraphics.onDrained(() => {
+      if (!settled) finish();
+    });
+  } else {
+    finish();
   }
 };
 

@@ -72,6 +72,8 @@ export class KittyGraphicsController {
 
   private queue: KittyStreamSegment[] = [];
   private draining = false;
+  private drainGen = 0;
+  private drainWaiters: Array<() => void> = [];
   private disposed = false;
 
   constructor(opts: KittyGraphicsControllerOptions = {}) {
@@ -81,6 +83,7 @@ export class KittyGraphicsController {
     this.overlay = new KittyImageOverlay(
       (k) => this.store.getPlacement(k),
       (id) => this.store.getImage(id),
+      (evictedKey) => this.store.removePlacementByKey(evictedKey),
     );
   }
 
@@ -93,6 +96,21 @@ export class KittyGraphicsController {
     return this.draining || this.queue.length > 0;
   }
 
+  /** Register a callback fired once the FIFO segment queue finishes draining (F21). */
+  onDrained(cb: () => void): void {
+    if (!this.hasPendingSegments()) {
+      cb();
+      return;
+    }
+    this.drainWaiters.push(cb);
+  }
+
+  private resolveDrainWaiters(): void {
+    if (this.drainWaiters.length === 0) return;
+    const waiters = this.drainWaiters.splice(0, this.drainWaiters.length);
+    for (const cb of waiters) cb();
+  }
+
   get imageCount(): number {
     return this.store.imageCount;
   }
@@ -103,14 +121,13 @@ export class KittyGraphicsController {
 
   attach(term: Terminal): void {
     this.term = term;
-    this.overlay.attach(term);
+    this.overlay.attach(term, this.store.listPlacements());
   }
 
   detach(): void {
-    this.store.cancelPendingChunk();
     this.overlay.detach();
-    // Keep `this.term` reference until `dispose()` so plain text output
-    // arriving while unmounted (tab switch) still flows into `entry.terminal`.
+    // Do NOT cancel `pending` chunk or clear `this.term` on tab-switch unmount (F1):
+    // background PTY output continues flowing into this controller.
   }
 
   setEnabled(enabled: boolean): void {
@@ -150,12 +167,14 @@ export class KittyGraphicsController {
 
   /** Reset parser, store, queue, and overlay (on RIS, hydrate, ED3, resync, clear, re-target). */
   reset(): void {
+    this.drainGen++;
     this.filter.reset();
     this.queue = [];
     this.draining = false;
     const removed = this.store.reset();
     this.overlay.removePlacements(removed);
     this.overlay.clearAll();
+    this.resolveDrainWaiters();
   }
 
   /**
@@ -190,7 +209,20 @@ export class KittyGraphicsController {
 
     this.queue.push(...segments);
     if (!this.draining) {
-      this.drainNext();
+      // Plan 073 (F3): if starting from idle directly on an APC/abort segment,
+      // barrier on xterm's async writeBuffer so preceding fast-path/hydrate writes
+      // finish advancing the cursor before readContext() reads it.
+      const first = this.queue[0];
+      if (first && first.type !== 'text') {
+        this.draining = true;
+        const gen = this.drainGen;
+        term.write('', () => {
+          if (gen !== this.drainGen || this.disposed) return;
+          this.drainNext();
+        });
+      } else {
+        this.drainNext();
+      }
     }
   }
 
@@ -198,23 +230,44 @@ export class KittyGraphicsController {
     const term = this.term;
     if (!term || this.disposed || this.queue.length === 0) {
       this.draining = false;
+      this.resolveDrainWaiters();
       return;
     }
 
     this.draining = true;
+    const gen = this.drainGen;
     const seg = this.queue.shift()!;
+
+    if (seg.type === 'apc-abort') {
+      // Plan 073 (F18): truncated APC mid-m=1 clears pending chunk immediately.
+      this.store.cancelPendingChunk();
+      this.drainNext();
+      return;
+    }
 
     if (seg.type === 'text') {
       if (this.queue.length === 0) {
-        // Last segment: write normally and release draining state once xterm parses it.
         term.write(seg.data, () => {
-          this.draining = false;
-          if (this.queue.length > 0) this.drainNext();
+          if (gen !== this.drainGen || this.disposed) return;
+          if (this.queue.length > 0) {
+            this.drainNext();
+          } else {
+            this.draining = false;
+            this.resolveDrainWaiters();
+          }
         });
       } else {
-        term.write(seg.data, () => this.drainNext());
+        term.write(seg.data, () => {
+          if (gen !== this.drainGen || this.disposed) return;
+          this.drainNext();
+        });
       }
       return;
+    }
+
+    // Plan 073 (F4): refresh live marker coordinates & spans before a=d spatial matching.
+    if (seg.control.a === 'd') {
+      this.overlay.refreshLiveCoords();
     }
 
     // Handle Kitty APC segment at the exact cursor position left by preceding text segments.
@@ -227,20 +280,21 @@ export class KittyGraphicsController {
 
     let cursorAdvance = '';
     for (const p of effects.addedPlacements) {
-      this.overlay.addPlacement(p);
-      if (p.moveCursor) {
-        const img = this.store.getImage(p.imageId);
-        if (img) {
-          const cell = readCellMetrics(term);
-          const dims = computeDisplayCells(
-            img.decoded.width,
-            img.decoded.height,
-            p.cropW,
-            p.cropH,
-            p.cols,
-            p.rows,
-            cell,
-          );
+      const img = this.store.getImage(p.imageId);
+      if (img) {
+        const cell = readCellMetrics(term);
+        const dims = computeDisplayCells(
+          img.decoded.width,
+          img.decoded.height,
+          p.cropW,
+          p.cropH,
+          p.cols,
+          p.rows,
+          cell,
+        );
+        p.spanCols = dims.cols;
+        p.spanRows = dims.rows;
+        if (p.moveCursor) {
           cursorAdvance += buildCursorAdvanceSequence(
             ctx.cursorCol,
             term.cols,
@@ -249,6 +303,7 @@ export class KittyGraphicsController {
           );
         }
       }
+      this.overlay.addPlacement(p);
     }
 
     if (effects.reply && this.onReply && this.canReply()) {
@@ -256,7 +311,10 @@ export class KittyGraphicsController {
     }
 
     if (cursorAdvance) {
-      term.write(cursorAdvance, () => this.drainNext());
+      term.write(cursorAdvance, () => {
+        if (gen !== this.drainGen || this.disposed) return;
+        this.drainNext();
+      });
     } else {
       this.drainNext();
     }
@@ -279,11 +337,13 @@ export class KittyGraphicsController {
 
   dispose(): void {
     this.disposed = true;
+    this.drainGen++;
     this.filter.reset();
     this.queue = [];
     this.draining = false;
     this.store.dispose();
     this.overlay.dispose();
     this.term = null;
+    this.resolveDrainWaiters();
   }
 }

@@ -15,10 +15,16 @@ describe('parseKittyControl', () => {
   });
 
   it('flags malformed integer or key syntax without throwing', () => {
-    const parsed = parseKittyControl('i=abc,badtoken,f=32');
-    expect(parsed.malformed).toBe(true);
-    expect(parsed.f).toBe(32);
-    expect(parsed.i).toBeUndefined();
+    expect(parseKittyControl('i=abc,badtoken,f=32')).toEqual({
+      malformed: true,
+      f: 32,
+    });
+    // F9: negative values are rejected for unsigned keys; allowed only for z.
+    const neg = parseKittyControl('i=-1,X=-5,z=-3');
+    expect(neg.malformed).toBe(true);
+    expect(neg.i).toBeUndefined();
+    expect(neg.X).toBeUndefined();
+    expect(neg.z).toBe(-3);
   });
 
   it('ignores unknown forward-compat keys', () => {
@@ -95,9 +101,11 @@ describe('KittyApcFilter', () => {
   it('aborts and resyncs truncated APC on CAN, SUB, and interrupting ESC sequences (F7)', () => {
     const filter = new KittyApcFilter();
     expect(filter.process('\x1b_Ga=T;TRUNCATED\x18afterCAN')).toEqual([
+      { type: 'apc-abort' },
       { type: 'text', data: 'afterCAN' },
     ]);
     expect(filter.process('\x1b_Ga=T;TRUNCATED\x1aafterSUB')).toEqual([
+      { type: 'apc-abort' },
       { type: 'text', data: 'afterSUB' },
     ]);
     const escInterrupt = filter.process('\x1b_Ga=T;TRUNCATED\x1b[0mnormal');
@@ -106,6 +114,7 @@ describe('KittyApcFilter', () => {
     );
     const apcRestart = filter.process('\x1b_Ga=T;TRUNCATED\x1b_Ga=q,i=5;\x1b\\done');
     expect(apcRestart).toEqual([
+      { type: 'apc-abort' },
       { type: 'apc', control: { a: 'q', i: 5 }, payload: '' },
       { type: 'text', data: 'done' },
     ]);
