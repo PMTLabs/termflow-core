@@ -33,9 +33,10 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-/// What xterm.js itself answers to DA1 (`InputHandler.ts` for `termName: xterm`):
-/// a VT100 with the advanced video option.
-pub const DA1_REPLY: &[u8] = b"\x1b[?1;2c";
+/// What TermFlow advertises to ConPTY's startup DA1 handshake (plan 074):
+/// VT220 (62) + Sixel graphics (4) + ANSI color (22), matching `SIXEL_DA1_REPLY`
+/// in `@termflow/terminal-core` so bundled OpenConsole knows the host supports Sixel.
+pub const DA1_REPLY: &[u8] = b"\x1b[?62;4;22c";
 
 /// The cursor-position report for a startup `ESC[6n`: row `row` (1-based), column 1.
 /// A restored terminal's replay always ends at the start of a line.
