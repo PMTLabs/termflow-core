@@ -177,7 +177,7 @@ export class KittyImageStore {
     return out;
   }
 
-  /** Current generation token (bumped on reset/dispose to cancel in-flight decode). */
+  /** Monotonic reset counter (bumped on reset/dispose). */
   get currentGeneration(): number {
     return this.generation;
   }

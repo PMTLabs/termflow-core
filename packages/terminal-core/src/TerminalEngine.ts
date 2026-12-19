@@ -2552,6 +2552,7 @@ export class TerminalEngine {
     const mountEntry = terminalCache.get(this.cacheKey);
     if (mountEntry?.kittyGraphics) {
       mountEntry.kittyOwnerMounted = true;
+      mountEntry.kittyDetached = false;
       mountEntry.isMirror = !!this.opts.mirror;
       const opt = this.opts.kittyGraphics;
       const enabledNow = opt !== undefined ? (typeof opt === 'function' ? opt() : opt) : mountEntry.kittyGraphics.isEnabled;

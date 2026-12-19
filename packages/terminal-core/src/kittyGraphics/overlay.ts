@@ -166,6 +166,11 @@ export class KittyImageOverlay {
 
   attach(term: Terminal, existingPlacements: KittyPlacement[] = []): void {
     this.term = term;
+    // Plan 073 (N2): if the terminal widened while detached/backgrounded, re-anchor
+    // surviving markers before overwriting `this.lastCols`.
+    if (this.lastCols > 0 && term.cols > this.lastCols) {
+      this.reanchorForWiden(term);
+    }
     this.lastCols = term.cols;
     this.ensureContainer();
     // Plan 073 (F1): reconcile anchors for any placements added while detached/backgrounded.
@@ -318,7 +323,10 @@ export class KittyImageOverlay {
     if (!buf) return;
     const activeKind: KittyBufferKind = buf.type === 'alternate' ? 'alternate' : 'normal';
     const cell = readCellMetrics(term);
-    const viewportY = buf.viewportY;
+    // Plan 073 (N1): active-screen coordinates for a=d selectors are relative to
+    // `buf.baseY` (matching `readContext().cursorViewportRow1 = cursorY + 1`), NOT
+    // the user's scrolled-up `buf.viewportY`.
+    const baseY = buf.baseY;
 
     for (const entry of this.anchors.values()) {
       const placement = this.getPlacement(entry.placementKey);
@@ -333,7 +341,7 @@ export class KittyImageOverlay {
         entry.lastLine = entry.marker.line;
       }
       const absRow = entry.marker && entry.marker.line >= 0 ? entry.marker.line : entry.lastLine;
-      placement.viewportRow1 = absRow - viewportY + 1;
+      placement.viewportRow1 = absRow - baseY + 1;
       placement.viewportCol1 = placement.anchorCol + 1;
       const dims = computeDisplayCells(
         image.decoded.width,
@@ -439,8 +447,9 @@ export class KittyImageOverlay {
       }
       entry.lastLine = absRow;
       const vpRow0 = absRow - viewportY;
-      // Keep placement's cached 1-based viewport coords fresh for a=d selectors.
-      placement.viewportRow1 = vpRow0 + 1;
+      // Plan 073 (N1): keep placement's 1-based active-screen row relative to `buf.baseY`
+      // so scrolling up in scrollback never shifts `a=d` coordinates.
+      placement.viewportRow1 = absRow - buf.baseY + 1;
       placement.viewportCol1 = placement.anchorCol + 1;
 
       const dims = computeDisplayCells(

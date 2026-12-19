@@ -140,6 +140,13 @@ describe('KittyGraphicsController', () => {
 
     ctrl.onBufferChange('normal');
     expect(ctrl.placementCount).toBe(1);
+    // F15: prove normal-buffer placement i=1 survived and alt-buffer placement i=2 was purged.
+    ctrl.processOutput('\x1b_Ga=d,d=i,i=2;\x1b\\');
+    await flushXterm(term);
+    expect(ctrl.placementCount).toBe(1);
+    ctrl.processOutput('\x1b_Ga=d,d=i,i=1;\x1b\\');
+    await flushXterm(term);
+    expect(ctrl.placementCount).toBe(0);
 
     ctrl.dispose();
     term.dispose();

@@ -149,8 +149,11 @@ describe('KittyImageStore', () => {
     // d=p is cell (x,y) with multi-cell intersection, d=q is cell+z
     const p4 = store.handleCommand({ a: 'p', i: 1, c: 3, r: 2, z: 7 }, '', { ...baseCtx, cursorViewportCol1: 5, cursorViewportRow1: 6 });
     const k4 = p4.addedPlacements[0].key;
-    const dqMiss = store.handleCommand({ a: 'd', d: 'q', x: 6, y: 7, z: 9 }, '', baseCtx);
-    expect(dqMiss.removedPlacementKeys).toEqual([]);
+    // F14: test both z-mismatch at matching (x,y) AND out-of-bounds (x,y) at matching z=7.
+    const dqMissZ = store.handleCommand({ a: 'd', d: 'q', x: 6, y: 7, z: 9 }, '', baseCtx);
+    expect(dqMissZ.removedPlacementKeys).toEqual([]);
+    const dqMissXY = store.handleCommand({ a: 'd', d: 'q', x: 20, y: 20, z: 7 }, '', baseCtx);
+    expect(dqMissXY.removedPlacementKeys).toEqual([]);
     const dqHit = store.handleCommand({ a: 'd', d: 'q', x: 6, y: 7, z: 7 }, '', baseCtx);
     expect(dqHit.removedPlacementKeys).toEqual([k4]);
   });

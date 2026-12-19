@@ -927,6 +927,7 @@ export class TerminalServiceClass {
     const cached = terminalCache.get(terminalId);
     if (cached) {
       cached.kittyOwnerMounted = false;
+      cached.kittyDetached = true;
       if (cached.terminal?.options) {
         cached.terminal.options.windowOptions = {};
       }

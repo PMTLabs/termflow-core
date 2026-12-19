@@ -35,6 +35,8 @@ export interface TerminalCacheEntry {
   // and whether an active owning engine is currently mounted (suppresses replies when detached).
   kittyGraphics?: KittyGraphicsController;
   kittyOwnerMounted?: boolean;
+  /** Set when detached cross-window so `setKittyGraphicsGlobally(true)` never re-enables orphan decoding (N3). */
+  kittyDetached?: boolean;
   /** Whether this cache entry is a read-only mirror (`terminal-monitor`); never enables CSI 14t/16t or replies (F5, F16). */
   isMirror?: boolean;
   // Declared now; consumed by Task 4 (R1 output delivery).
@@ -600,6 +602,8 @@ export const setAgentColorLock = (terminalIds: string[], locked: boolean): void 
  */
 export const setKittyGraphicsGlobally = (enabled: boolean): void => {
   for (const entry of terminalCache.values()) {
+    // Plan 073 (N3): never re-enable Kitty decoding on cross-window detached orphan entries.
+    if (entry.kittyDetached) continue;
     entry.kittyGraphics?.setEnabled(enabled);
     // Plan 073 (F5): gate CSI 14 t / CSI 16 t windowOptions alongside kittyGraphics,
     // while keeping read-only mirror terminals permanently disabled.
