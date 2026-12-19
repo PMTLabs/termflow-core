@@ -29,9 +29,13 @@ export {
   flushTerminalLiveWrites,
   drainTerminalWrites,
   setKittyGraphicsGlobally,
+  setSixelGraphicsGlobally,
+  syncWindowOptions,
 } from './cache';
 export { KittyGraphicsController } from './kittyGraphics';
 export type { KittyGraphicsControllerOptions, KittyControlParams, KittyPlacement, KittyStoredImage } from './kittyGraphics';
+export { SixelGraphicsController } from './sixelGraphics';
+export type { SixelGraphicsControllerOptions, SixelPlacement, SixelStoredImage } from './sixelGraphics';
 export type { TerminalScreenFingerprint } from './cache';
 export { shouldBlockColorOsc, COLOR_OSC_CODES } from './colorGuard';
 export { isWebGLGloballyDisabled } from './webgl';

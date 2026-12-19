@@ -4,7 +4,7 @@ import { SshConnectionsPanel } from './SshConnections/SshConnectionsPanel';
 import { useSelector, useDispatch, useStore } from 'react-redux';
 import { RootState, AppDispatch } from '../../store';
 import { useSurfaceZoom, useZoomGestures } from '../../hooks/useSurfaceZoom';
-import { setFontSize, setFontWeight, setFontWeightBold, TERMINAL_FONT_WEIGHTS, updateShellProfile, setDefaultProfile, setCloseTabOnProcessExit, setSmartCtrlC, setEnhancedKeyboard, setKittyGraphics, setCommandSuggestions, setCanvasWheelMode, setCanvasBusyCue, setDefaultEditor, setTabSizingMode, setFixedTabWidth, setTabRunningCue, setActivateTabOnApiCreate, setColorSchema, setNonFocusedPaneOpacity, setAgentColorScheme, removeAgentColorScheme, setAgentColorSchemes, setCustomKeybindings, setCustomKeybinding, resetCustomKeybinding, setLaunchAtLogin, setNotifySoundEnabled, setNotifyToastEnabled, setNotifyOsEnabled, setFileManagerIntegration, setExemptLoopbackFromProxy } from '../../store/slices/settingsSlice';
+import { setFontSize, setFontWeight, setFontWeightBold, TERMINAL_FONT_WEIGHTS, updateShellProfile, setDefaultProfile, setCloseTabOnProcessExit, setSmartCtrlC, setEnhancedKeyboard, setKittyGraphics, setSixelGraphics, setCommandSuggestions, setCanvasWheelMode, setCanvasBusyCue, setDefaultEditor, setTabSizingMode, setFixedTabWidth, setTabRunningCue, setActivateTabOnApiCreate, setColorSchema, setNonFocusedPaneOpacity, setAgentColorScheme, removeAgentColorScheme, setAgentColorSchemes, setCustomKeybindings, setCustomKeybinding, resetCustomKeybinding, setLaunchAtLogin, setNotifySoundEnabled, setNotifyToastEnabled, setNotifyOsEnabled, setFileManagerIntegration, setExemptLoopbackFromProxy } from '../../store/slices/settingsSlice';
 import type { TerminalFontWeight } from '../../store/slices/settingsSlice';
 import type { CanvasWheelMode } from '../Canvas/canvasGestures';
 import type { CanvasBusyCue } from '../Canvas/canvasBusyCue';
@@ -407,6 +407,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ isActive = true }) =
             dispatch(setSmartCtrlC(baseline.smartCtrlC));
             dispatch(setEnhancedKeyboard(baseline.enhancedKeyboard));
             dispatch(setKittyGraphics(baseline.kittyGraphics));
+            dispatch(setSixelGraphics(baseline.sixelGraphics));
             dispatch(setCommandSuggestions(baseline.commandSuggestions));
             dispatch(setActivateTabOnApiCreate(baseline.activateTabOnApiCreate));
             dispatch(setCanvasWheelMode(baseline.canvasWheelMode as CanvasWheelMode));
@@ -1662,6 +1663,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ isActive = true }) =
                 When on (default), render inline images sent via the Kitty graphics protocol
                 (inline base64 PNG/RGB/RGBA). Turning off immediately clears visible images
                 and suppresses protocol replies.
+            </span>
+            <div className="setting-item setting-item-row">
+                <label className="setting-label" htmlFor="sixel-graphics">
+                    Sixel graphics protocol
+                </label>
+                <input
+                    id="sixel-graphics"
+                    type="checkbox"
+                    className="setting-checkbox"
+                    checked={settings.sixelGraphics}
+                    onChange={(e) => dispatch(setSixelGraphics(e.target.checked))}
+                />
+            </div>
+            <span className="help-text">
+                When on (default), advertise DA1 Sixel support and render inline Sixel images
+                (used by tools like Codex /pets, img2sixel, and lsix). Turning off immediately
+                clears visible images and stops advertising Sixel capability.
             </span>
             <div className="setting-item setting-item-row">
                 <label className="setting-label" htmlFor="command-suggestions">

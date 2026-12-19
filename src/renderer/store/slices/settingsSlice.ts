@@ -1,5 +1,5 @@
 import { createSlice, current, isDraft, PayloadAction } from '@reduxjs/toolkit';
-import { setKittyGraphicsGlobally } from '@termflow/terminal-core';
+import { setKittyGraphicsGlobally, setSixelGraphicsGlobally } from '@termflow/terminal-core';
 import { DEFAULT_COLOR_SCHEMA_ID } from '../colorSchemas';
 import { EULA_ACCEPTED_KEY } from '../../legal';
 // Type-only, and imported rather than restated: the modes are the gesture rule's vocabulary, and
@@ -139,6 +139,7 @@ interface SettingsState {
   // Off reverts to legacy encoding. Read live each keypress (no remount needed).
   enhancedKeyboard: boolean;
   kittyGraphics: boolean;
+  sixelGraphics: boolean;
   // Backlog 003: optional editor command for opening clicked file paths (e.g. "code").
   // Empty → open files with the OS default association.
   defaultEditor: string;
@@ -266,6 +267,7 @@ const initialState: SettingsState = {
   smartCtrlC: true,
   enhancedKeyboard: true,
   kittyGraphics: true,
+  sixelGraphics: true,
   defaultEditor: '',
   tabSizingMode: 'fixed',
   fixedTabWidth: 150,
@@ -443,6 +445,15 @@ const settingsSlice = createSlice({
       setKittyGraphicsGlobally(state.kittyGraphics);
       if (window.electronAPI) {
         window.electronAPI.setConfigValue('kittyGraphics', state.kittyGraphics);
+      }
+    },
+
+    setSixelGraphics: (state, action: PayloadAction<boolean>) => {
+      state.sixelGraphics = action.payload;
+      // Plan 074: live-push across all cached terminals immediately.
+      setSixelGraphicsGlobally(state.sixelGraphics);
+      if (window.electronAPI) {
+        window.electronAPI.setConfigValue('sixelGraphics', state.sixelGraphics);
       }
     },
 
@@ -742,6 +753,7 @@ export const {
   setSmartCtrlC,
   setEnhancedKeyboard,
   setKittyGraphics,
+  setSixelGraphics,
   setDefaultEditor,
   setTabSizingMode,
   setFixedTabWidth,

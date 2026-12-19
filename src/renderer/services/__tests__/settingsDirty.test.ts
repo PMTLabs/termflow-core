@@ -12,6 +12,7 @@ const base: TrackedSettings = {
   smartCtrlC: true,
   enhancedKeyboard: true,
   kittyGraphics: true,
+  sixelGraphics: true,
   commandSuggestions: true,
   activateTabOnApiCreate: false,
   canvasWheelMode: 'zoom',

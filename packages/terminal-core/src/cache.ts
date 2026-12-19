@@ -5,6 +5,7 @@ import type { SearchAddon } from '@xterm/addon-search';
 import type { WebglAddon } from '@xterm/addon-webgl';
 import type { Disposable, PromptGate, PromptMarkKind } from './types';
 import type { KittyGraphicsController } from './kittyGraphics';
+import type { SixelGraphicsController } from './sixelGraphics';
 // import cycle is safe: cross-refs are call-time only (never at module load)
 import { setWebGLGloballyDisabled } from './webgl';
 // same rule: renderPolicy.ts imports this module back, but only for call-time use
@@ -34,6 +35,8 @@ export interface TerminalCacheEntry {
   // Plan 073: per-cache-entry Kitty Graphics controller (survives remount/relocation)
   // and whether an active owning engine is currently mounted (suppresses replies when detached).
   kittyGraphics?: KittyGraphicsController;
+  // Plan 074: per-cache-entry Sixel Graphics controller (survives remount/relocation).
+  sixelGraphics?: SixelGraphicsController;
   kittyOwnerMounted?: boolean;
   /** Set when detached cross-window so `setKittyGraphicsGlobally(true)` never re-enables orphan decoding (N3). */
   kittyDetached?: boolean;
@@ -302,6 +305,15 @@ export const cleanupTerminalCache = (terminalId: string) => {
         cached.kittyGraphics.dispose();
       } catch (e) {
         console.warn(`terminal-core/cache: Error disposing kittyGraphics for ${terminalId}:`, e);
+      }
+    }
+
+    // Plan 074: release Sixel Graphics store, markers, overlay DOM, and Blob URLs.
+    if (cached.sixelGraphics) {
+      try {
+        cached.sixelGraphics.dispose();
+      } catch (e) {
+        console.warn(`terminal-core/cache: Error disposing sixelGraphics for ${terminalId}:`, e);
       }
     }
 
@@ -596,6 +608,27 @@ export const setAgentColorLock = (terminalIds: string[], locked: boolean): void 
 };
 
 /**
+ * Shared helper (Plan 074 Neon r1 #10): keep `CSI 14 t` / `CSI 16 t` windowOptions
+ * enabled whenever either Kitty or Sixel is enabled on an owned, non-mirror terminal.
+ * Absent controllers default to `false` so partial test cache entries behave cleanly.
+ */
+export const syncWindowOptions = (entry: {
+  terminal?: { options?: { windowOptions?: object } };
+  kittyGraphics?: { isEnabled: boolean };
+  sixelGraphics?: { isEnabled: boolean };
+  isMirror?: boolean;
+  kittyOwnerMounted?: boolean;
+}): void => {
+  if (!entry.terminal?.options) return;
+  const anyEnabled =
+    (entry.kittyGraphics?.isEnabled ?? false) || (entry.sixelGraphics?.isEnabled ?? false);
+  entry.terminal.options.windowOptions =
+    anyEnabled && !entry.isMirror && entry.kittyOwnerMounted !== false
+      ? { getWinSizePixels: true, getCellSizePixels: true }
+      : {};
+};
+
+/**
  * Plan 073 (F9): Live-push the global `kittyGraphics` toggle to every cached terminal.
  * Toggling off immediately clears visible overlays and cancels in-flight transfers
  * without waiting for incoming PTY data.
@@ -605,14 +638,19 @@ export const setKittyGraphicsGlobally = (enabled: boolean): void => {
     // Plan 073 (N3): never re-enable Kitty decoding on cross-window detached orphan entries.
     if (entry.kittyDetached) continue;
     entry.kittyGraphics?.setEnabled(enabled);
-    // Plan 073 (F5): gate CSI 14 t / CSI 16 t windowOptions alongside kittyGraphics,
-    // while keeping read-only mirror terminals permanently disabled.
-    if (entry.terminal?.options) {
-      entry.terminal.options.windowOptions =
-        enabled && !entry.isMirror && entry.kittyOwnerMounted !== false
-          ? { getWinSizePixels: true, getCellSizePixels: true }
-          : {};
-    }
+    syncWindowOptions(entry);
+  }
+};
+
+/**
+ * Plan 074: Live-push the global `sixelGraphics` toggle to every cached terminal.
+ * Toggling off immediately clears visible Sixel overlays and stops advertising DA1 attr 4.
+ */
+export const setSixelGraphicsGlobally = (enabled: boolean): void => {
+  for (const entry of terminalCache.values()) {
+    if (entry.kittyDetached) continue;
+    entry.sixelGraphics?.setEnabled(enabled);
+    syncWindowOptions(entry);
   }
 };
 

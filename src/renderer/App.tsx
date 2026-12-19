@@ -39,6 +39,7 @@ import {
   setSmartCtrlC,
   setEnhancedKeyboard,
   setKittyGraphics,
+  setSixelGraphics,
   setCommandSuggestions,
   setCanvasWheelMode,
   setCanvasBusyCue,
@@ -707,6 +708,9 @@ const App: React.FC = () => {
         }
         if (config.kittyGraphics !== undefined) {
           dispatch(setKittyGraphics(config.kittyGraphics));
+        }
+        if (config.sixelGraphics !== undefined) {
+          dispatch(setSixelGraphics(config.sixelGraphics));
         }
         if (config.commandSuggestions !== undefined) {
           dispatch(setCommandSuggestions(config.commandSuggestions));

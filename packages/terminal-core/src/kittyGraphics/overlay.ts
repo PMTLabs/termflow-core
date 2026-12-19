@@ -1,5 +1,41 @@
 import type { IMarker, Terminal } from '@xterm/xterm';
-import type { KittyBufferKind, KittyPlacement, KittyStoredImage } from './store';
+
+export type OverlayBufferKind = 'normal' | 'alternate';
+
+/**
+ * Structural placement contract consumed (and partially mutated with live viewport
+ * coordinates & span metrics) by `KittyImageOverlay`. Shared by Kitty (plan 073)
+ * and Sixel (plan 074) with zero duplicated overlay code.
+ */
+export interface OverlayPlacement {
+  key: number;
+  imageId: number;
+  buffer: OverlayBufferKind;
+  anchorRow: number;
+  anchorCol: number;
+  viewportRow1: number;
+  viewportCol1: number;
+  spanCols: number;
+  spanRows: number;
+  cropX: number;
+  cropY: number;
+  cropW: number;
+  cropH: number;
+  offsetX: number;
+  offsetY: number;
+  cols: number;
+  rows: number;
+  z: number;
+}
+
+/** Structural image contract consumed by `KittyImageOverlay`. */
+export interface OverlayStoredImage {
+  decoded: {
+    width: number;
+    height: number;
+    src: string | null;
+  };
+}
 
 export interface CellMetrics {
   width: number;
@@ -126,7 +162,7 @@ function rowForLogicalIndex(term: Terminal, targetLogical: number): number {
 
 interface AnchorEntry {
   placementKey: number;
-  buffer: KittyBufferKind;
+  buffer: OverlayBufferKind;
   marker: IMarker | null;
   logicalIndex: number;
   cachedAtLine: number;
@@ -150,21 +186,24 @@ export class KittyImageOverlay {
   private lastCols = 0;
   private disposed = false;
 
-  private getPlacement: (key: number) => KittyPlacement | undefined;
-  private getImage: (id: number) => KittyStoredImage | undefined;
+  private getPlacement: (key: number) => OverlayPlacement | undefined;
+  private getImage: (id: number) => OverlayStoredImage | undefined;
   private onMarkerEvicted?: (key: number) => void;
+  private readonly classNamePrefix: string;
 
   constructor(
-    getPlacement: (key: number) => KittyPlacement | undefined,
-    getImage: (id: number) => KittyStoredImage | undefined,
+    getPlacement: (key: number) => OverlayPlacement | undefined,
+    getImage: (id: number) => OverlayStoredImage | undefined,
     onMarkerEvicted?: (key: number) => void,
+    classNamePrefix = 'termflow-kitty',
   ) {
     this.getPlacement = getPlacement;
     this.getImage = getImage;
     this.onMarkerEvicted = onMarkerEvicted;
+    this.classNamePrefix = classNamePrefix;
   }
 
-  attach(term: Terminal, existingPlacements: KittyPlacement[] = []): void {
+  attach(term: Terminal, existingPlacements: OverlayPlacement[] = []): void {
     this.term = term;
     // Plan 073 (N2): if the terminal widened while detached/backgrounded, re-anchor
     // surviving markers before overwriting `this.lastCols`.
@@ -221,7 +260,7 @@ export class KittyImageOverlay {
     // Plan 073 (F1): drop stale element refs belonging to any discarded container.
     this.clearElementsOnly();
     const div = document.createElement('div');
-    div.className = 'termflow-kitty-overlay';
+    div.className = `${this.classNamePrefix}-overlay`;
     div.style.position = 'absolute';
     div.style.top = '0';
     div.style.left = '0';
@@ -249,7 +288,7 @@ export class KittyImageOverlay {
     });
   }
 
-  addPlacement(placement: KittyPlacement): void {
+  addPlacement(placement: OverlayPlacement): void {
     if (!this.term || this.disposed) return;
     // Remove previous anchor if key collided
     this.removePlacement(placement.key);
@@ -321,7 +360,7 @@ export class KittyImageOverlay {
     if (!term || this.disposed) return;
     const buf = term.buffer?.active;
     if (!buf) return;
-    const activeKind: KittyBufferKind = buf.type === 'alternate' ? 'alternate' : 'normal';
+    const activeKind: OverlayBufferKind = buf.type === 'alternate' ? 'alternate' : 'normal';
     const cell = readCellMetrics(term);
     // Plan 073 (N1): active-screen coordinates for a=d selectors are relative to
     // `buf.baseY` (matching `readContext().cursorViewportRow1 = cursorY + 1`), NOT
@@ -371,7 +410,7 @@ export class KittyImageOverlay {
   private reanchorForWiden(term: Terminal): void {
     const buf = term.buffer?.active;
     if (!buf) return;
-    const activeKind: KittyBufferKind = buf.type === 'alternate' ? 'alternate' : 'normal';
+    const activeKind: OverlayBufferKind = buf.type === 'alternate' ? 'alternate' : 'normal';
     const cursorAbs = buf.baseY + buf.cursorY;
 
     for (const entry of this.anchors.values()) {
@@ -423,7 +462,7 @@ export class KittyImageOverlay {
 
     const buf = term.buffer?.active;
     if (!buf) return;
-    const activeKind: KittyBufferKind = buf.type === 'alternate' ? 'alternate' : 'normal';
+    const activeKind: OverlayBufferKind = buf.type === 'alternate' ? 'alternate' : 'normal';
     const cell = readCellMetrics(term);
     const gridW = term.cols * cell.width;
     const gridH = term.rows * cell.height;
@@ -476,7 +515,7 @@ export class KittyImageOverlay {
       if (!entry.element || entry.element.parentElement !== container) {
         if (entry.element) this.removeElement(entry);
         const wrapper = document.createElement('div');
-        wrapper.className = 'termflow-kitty-image';
+        wrapper.className = `${this.classNamePrefix}-image`;
         wrapper.style.position = 'absolute';
         wrapper.style.overflow = 'hidden';
         wrapper.style.pointerEvents = 'none';

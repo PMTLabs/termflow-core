@@ -933,6 +933,8 @@ export class TerminalServiceClass {
       }
       cached.kittyGraphics?.setEnabled(false);
       cached.kittyGraphics?.detach();
+      cached.sixelGraphics?.setEnabled(false);
+      cached.sixelGraphics?.detach();
     }
     console.log(`TerminalService: Detached terminal ${terminalId} (PTY left running)`);
   }
