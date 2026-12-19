@@ -10,6 +10,12 @@
   min-width: 200px;
   z-index: 1000;
   user-select: none;
+  /* The app root sets `-webkit-font-smoothing: antialiased` (styles/index.css). On macOS that
+     drops the stem darkening the system applies by default, so LIGHT text on this DARK
+     surface renders thin and dim - the same colors look fine on Windows, which ignores the
+     property. Restore the system default for this popup only. */
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
   /* The flyout submenu is a CHILD of this box rather than a portal (see
      ContextMenu.tsx / design 029 §4.2), so the menu must never clip it. Stated
      explicitly because `visible` being the initial value makes this easy to
@@ -29,7 +35,7 @@
   padding: 6px 16px;
   background: transparent;
   border: none;
-  color: var(--menu-foreground, #cccccc);
+  color: var(--menu-foreground, #f2f2f2);
   font-size: 13px;
   text-align: left;
   cursor: pointer;
@@ -46,7 +52,9 @@
 }
 
 .context-menu-item:disabled {
-  opacity: 0.5;
+  /* 0.5 left a disabled label at roughly 3:1 on the menu background, which is hard to
+     read; 0.7 keeps it clearly "off" next to a live row while staying legible. */
+  opacity: 0.7;
   cursor: default;
 }
 
@@ -70,7 +78,7 @@
 
 .context-menu-accelerator {
   font-size: 11px;
-  color: var(--menu-accelerator-color, #969696);
+  color: var(--menu-accelerator-color, #c4c4c4);
   text-align: right;
 }
 
@@ -99,7 +107,7 @@
   margin-left: auto;
   padding-left: 8px;
   font-size: 11px;
-  color: var(--menu-accelerator-color, #969696);
+  color: var(--menu-accelerator-color, #c4c4c4);
 }
 
 /* Keep the parent item lit while its flyout is open, so the trail from the menu
@@ -204,7 +212,7 @@
   border: 1px solid var(--menu-border, #454545);
   border-radius: 3px;
   background: var(--menu-background, #252526);
-  color: var(--menu-accelerator-color, #969696);
+  color: var(--menu-accelerator-color, #c4c4c4);
   font-size: 0.72rem;
   line-height: 1;
   padding: 3px 5px;
@@ -217,7 +225,7 @@
   background-color: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--menu-border, #454545);
   border-radius: 3px;
-  color: var(--menu-foreground, #cccccc);
+  color: var(--menu-foreground, #f2f2f2);
   font-family: inherit;
   font-size: 12px;
   outline: none;
@@ -231,7 +239,7 @@
 }
 
 .context-menu-flyout-search::placeholder {
-  color: var(--menu-accelerator-color, #969696);
+  color: var(--menu-accelerator-color, #c4c4c4);
 }
 
 .context-menu-flyout-toggle {
@@ -241,7 +249,7 @@
   background-color: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--menu-border, #454545);
   border-radius: 3px;
-  color: var(--menu-foreground, #cccccc);
+  color: var(--menu-foreground, #f2f2f2);
   font-family: inherit;
   font-size: 12px;
   line-height: 1;
@@ -285,7 +293,7 @@
   padding: 5px 12px;
   background: transparent;
   border: none;
-  color: var(--menu-foreground, #cccccc);
+  color: var(--menu-foreground, #f2f2f2);
   font-family: inherit;
   font-size: 13px;
   text-align: left;
@@ -308,7 +316,7 @@
 /* Empty-state message: a row in shape only. */
 .context-menu-flyout-row.is-empty {
   font-style: italic;
-  color: var(--menu-accelerator-color, #969696);
+  color: var(--menu-accelerator-color, #c4c4c4);
 }
 
 .context-menu-flyout-icon {
@@ -342,7 +350,7 @@
   margin-left: 10px;
   overflow: hidden;
   font-size: 11px;
-  color: var(--menu-accelerator-color, #969696);
+  color: var(--menu-accelerator-color, #c4c4c4);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -364,7 +372,7 @@
   padding: 6px 12px;
   background: transparent;
   border: none;
-  color: var(--menu-foreground, #cccccc);
+  color: var(--menu-foreground, #f2f2f2);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -379,9 +387,9 @@
 :root {
   --menu-background: #252526;
   --menu-border: #454545;
-  --menu-foreground: #cccccc;
+  --menu-foreground: #f2f2f2;
   --menu-hover-background: #094771;
-  --menu-accelerator-color: #969696;
+  --menu-accelerator-color: #c4c4c4;
   --menu-separator: #454545;
 }
 
@@ -486,6 +494,6 @@
 
 .context-menu-heading {
   padding: 6px 16px;
-  color: var(--menu-accelerator-color, #969696);
+  color: var(--menu-accelerator-color, #c4c4c4);
   font-size: 11px;
 }
