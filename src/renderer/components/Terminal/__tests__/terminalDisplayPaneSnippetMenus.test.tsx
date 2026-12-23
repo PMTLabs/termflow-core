@@ -22,6 +22,7 @@ import { writeClipboardText } from '../../../utils/clipboard';
 jest.mock('@xterm/xterm', () => ({ Terminal: class FakeTerminal {} }));
 jest.mock('@termflow/terminal-core', () => {
   class FakeTerminalEngine {
+    static focusSpy = jest.fn();
     static suppressHealUntil = 0;
     terminal = {};
     mount = jest.fn(() => true);
@@ -34,7 +35,7 @@ jest.mock('@termflow/terminal-core', () => {
     setActive = jest.fn();
     setFontSize = jest.fn();
     setFontWeight = jest.fn();
-    focus = jest.fn();
+    focus = FakeTerminalEngine.focusSpy;
     getContextMenuActions = jest.fn(() => ({
       copy: jest.fn(), paste: jest.fn(), clear: jest.fn(), selectAll: jest.fn(),
       resetRendering: jest.fn(), toggleWebGL: jest.fn(),
@@ -221,6 +222,34 @@ function setField(field: HTMLInputElement | HTMLTextAreaElement, value: string) 
   setter.call(field, value);
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
+
+describe('focus on maximize/restore', () => {
+  const focusSpy = () => jest.requireMock('@termflow/terminal-core').TerminalEngine.focusSpy as jest.Mock;
+  const show = (maximized: boolean, shouldFocus: boolean) => act(async () => {
+    root.render(
+      <Provider store={store}>
+        <TerminalDisplay terminalId="term-b" paneId="pane-b" maximized={maximized} shouldFocus={shouldFocus} />
+      </Provider>,
+    );
+  });
+
+  it('returns focus to the selected terminal on both edges', async () => {
+    await show(false, true);
+    for (const maximized of [true, false]) {
+      focusSpy().mockClear();
+      await show(maximized, true);
+      expect(focusSpy()).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('never takes focus for a pane that is not selected', async () => {
+    await show(false, false);
+    focusSpy().mockClear();
+    await show(true, false);
+    await show(false, false);
+    expect(focusSpy()).not.toHaveBeenCalled();
+  });
+});
 
 describe('mounted TerminalDisplay plan 041 hosts', () => {
   it('body broadcast menu shares the tab label, live enablement and stop hint', async () => {

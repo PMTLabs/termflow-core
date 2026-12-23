@@ -128,9 +128,10 @@ test('local_split_never_mounts_metrics_or_watches', async () => {
     expect(body.querySelector(':scope > .ssh-pane-shell .terminal-pane-content [data-engine-active="false"]')).not.toBeNull();
     expect(watch.mock.calls.map(([id]) => id).sort()).toEqual(tagged);
     await act(async () => { render(true, maximizedLocalId); await flush(); });
-    // A maximized sibling is visually hidden by SplitPane, not a tab switch.
+    // A maximized sibling is visually hidden by SplitPane, not a tab switch: the watch goes on,
+    // but the engine is parked so it cannot fit to the hidden 100% box.
     expect(column.parentElement?.style.visibility).toBe('hidden');
-    expect(column.querySelector('[data-engine-active="true"]')).not.toBeNull();
+    expect(column.querySelector('[data-engine-active="false"]')).not.toBeNull();
     expect(container.querySelector(`[data-pane-id="${maximizedLocalId}"] [data-engine-active="true"]`)).not.toBeNull();
     await act(async () => { render(true); await flush(); });
     expect(column.querySelector('[data-engine-active="true"]')).not.toBeNull();

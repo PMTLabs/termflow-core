@@ -70,6 +70,9 @@ interface TerminalPaneProps {
   // True when this pane is the tab's maximized/zoomed pane. Drives the header
   // toggle button's glyph + title (the fill/hide is handled up in SplitPane).
   maximized?: boolean;
+  // True while a SIBLING is maximized over this pane. The hidden box is 100% of its
+  // container, not this pane's real size, so the engine must not fit to it.
+  hiddenByMaximize?: boolean;
   onSplit: (direction: 'horizontal' | 'vertical') => void;
   onClose: () => void;
   onFocus: () => void;
@@ -85,6 +88,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   isTabActive = true,
   solo = false,
   maximized = false,
+  hiddenByMaximize = false,
   onSplit,
   onClose,
   onFocus,
@@ -988,13 +992,18 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               fontSize={effectiveFontSize}
               fontWeight={fontWeight}
               fontWeightBold={fontWeightBold}
-              isActive={isTabActive}
+              // Inactive while hidden by a maximized sibling, exactly like a background tab: a
+              // fit there (tab switch, zoom) would size the grid and PTY to the full tab, and
+              // `content-visibility` keeps ResizeObserver from correcting it on restore.
+              // Going active again is what re-fits the pane to its real size.
+              isActive={isTabActive && !hiddenByMaximize}
               shellType={finalShellTypeForDisplay}
               awaitingFirstOutput={startingPid === processId}
               onFirstOutput={handleFirstOutput}
               // Focus this terminal only when it's the active pane of the active
               // tab — restores the cursor on tab switch / pane select.
               shouldFocus={isActive && isTabActive}
+              maximized={maximized}
               // Published into `surfaceChrome` so the Canvas overlay can render THIS pane's
               // session-closed banner and act on it (`plan/024` Req 4). The pane keeps the only
               // implementation — a restart needs the profile, the cwd the shell died in and the
