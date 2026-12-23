@@ -172,7 +172,7 @@ impl<R: Runtime> AppState<R> {
         let launch = crate::pty_host_client::resolve_host_launch().ok_or_else(|| {
             "pty-host sidecar executable could not be resolved (set TERMFLOW_PTY_HOST_BIN)".to_string()
         })?;
-        let token = crate::pty_host_client::resolve_token();
+        let token = crate::pty_host_client::resolve_token_for(&candidate.endpoint);
 
         // RP-2 discovery: the advertisement was read BEFORE touching the wire, so
         // we never speak an incompatible protocol at a host and never force-kill
@@ -231,6 +231,7 @@ impl<R: Runtime> AppState<R> {
             log::error!("{error}");
         }
         client.set_ssh_prompt_registration(ssh_registration_advertised(ssh_record, client.server_pid()));
+        client.set_holds_unarmed(crate::pty_host_client::connection_holds_unarmed(origin, candidate.record.as_ref(), client.server_pid()));
         client.set_lifecycle(plan.retention_for(origin));
         client.set_advertised_build_id(candidate.record.as_ref().and_then(|r| r.build_id.clone()));
         Ok(Opened { client, epoch: my_gen, build_id: launch.build_id })
@@ -240,7 +241,7 @@ impl<R: Runtime> AppState<R> {
         let plan = crate::pty_host_client::plan_connection(candidate.record.clone());
         let flags = host_flags(&plan, &candidate.endpoint)?;
         let deps = self.host_deps(
-            crate::pty_host_client::resolve_token(),
+            crate::pty_host_client::resolve_token_for(&candidate.endpoint),
             HostChannel::Frozen(id),
             epoch,
             self.frozen_disconnect(id, epoch, candidate.endpoint.clone()),
@@ -262,6 +263,7 @@ impl<R: Runtime> AppState<R> {
         client.set_mcp_hold(connection_mcp_hold(HostConnectionOrigin::Adopted, flags.mcp_hold, candidate.pid, client.server_pid(), || None));
         client.set_permissions(crate::pty_host_client::connection_capability(HostConnectionOrigin::Adopted, flags.permissions, candidate.pid, client.server_pid(), termflow_pty_protocol::CAP_PERMISSIONS, || None));
         client.set_ssh_prompt_registration(ssh_registration_advertised(candidate.record.as_ref(), client.server_pid()));
+        client.set_holds_unarmed(crate::pty_host_client::connection_holds_unarmed(HostConnectionOrigin::Adopted, candidate.record.as_ref(), client.server_pid()));
         client.set_lifecycle(plan.retention_for(HostConnectionOrigin::Adopted));
         let build_id = candidate.record.as_ref().and_then(|r| r.build_id.clone());
         client.set_advertised_build_id(build_id.clone());
@@ -514,5 +516,24 @@ mod flag_tests {
         assert!(flags.shutdown_control, "the premise: this plan defaults shutdown_control on");
         assert!(!flags.mcp_hold);
         assert_eq!(flags.endpoint, "fallback");
+    }
+
+    /// Both connects need a Tauri app, so what they do with a host's token and with its
+    /// promise to hold unarmed is pinned on the source.
+    #[test]
+    fn every_host_connection_uses_that_hosts_token_and_records_whether_it_holds_unarmed() {
+        let source = include_str!("host_port.rs").split("#[cfg(test)]").next().unwrap();
+        for (connect, origin) in [("async fn connect_current(", "origin"), ("async fn connect_frozen(", "HostConnectionOrigin::Adopted")] {
+            let body = source.split(connect).nth(1).expect(connect).split("async fn ").next().unwrap();
+            assert_eq!(body.matches("resolve_token_for(&candidate.endpoint)").count(), 1, "{connect}");
+            assert!(!body.contains("resolve_token()"), "{connect} must not use the shared token");
+            let holds = format!("client.set_holds_unarmed(crate::pty_host_client::connection_holds_unarmed({origin}, candidate.record.as_ref(), client.server_pid()));");
+            assert_eq!(body.matches(&holds).count(), 1, "{connect}");
+        }
+        let lifecycle = include_str!("host_lifecycle.rs");
+        let exit = lifecycle.split("async fn connect_for_exit(&self").nth(1).unwrap().split("fn arm_token(").next().unwrap();
+        assert!(exit.contains("inert_deps(crate::pty_host_client::resolve_token_for(&candidate.endpoint))"));
+        let spawns = include_str!("../pty_host_client.rs").matches("unarmed_hold::note_started_here(").count();
+        assert_eq!(spawns, 4, "Windows with and without breakaway, Linux, macOS");
     }
 }

@@ -209,9 +209,12 @@ impl Default for HostSpec {
     }
 }
 
-/// The host lifecycle token the fake port hands out: a sentinel that differs from any sidecar bearer
+/// The host lifecycle token every connection is made with: a sentinel that differs from any sidecar bearer
 /// a test uses, so a frame that carried the wrong credential is told apart from one that did not.
 pub(super) const HOST_TOKEN: &str = "host-token-056";
+/// What the port answers for a connection that has no token of its own. None here lacks one, so no
+/// frame may ever carry it.
+pub(super) const FALLBACK_TOKEN: &str = "shared-token";
 
 /// Recorded in place of a frame when a connection ends: the host saw EOF.
 const EOF_MARK: &str = "\0connection closed";
@@ -1069,7 +1072,7 @@ impl FakePort {
         let resolve = self.clone();
         let exits = self.clone();
         PtyHostDeps {
-            lifecycle_token: "tok".into(),
+            lifecycle_token: HOST_TOKEN.into(),
             output_tx: self.0.output.clone(),
             output_produced: Arc::new(AtomicU64::new(0)),
             on_exit: Arc::new(move |process, _, _| {
@@ -1124,7 +1127,7 @@ impl AdoptionPort for FakePort {
     }
 
     fn host_token(&self) -> String {
-        HOST_TOKEN.to_owned()
+        FALLBACK_TOKEN.to_owned()
     }
 
     fn reclaim(&self) -> &McpReclaim {

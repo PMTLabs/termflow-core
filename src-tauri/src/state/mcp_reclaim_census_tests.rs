@@ -21,8 +21,8 @@ const RECLAIM: &str = include_str!("mcp_reclaim.rs");
 
 const GATE: &str = "if client.mcp_hold() { reclaim_claim(client, ctx).await; }";
 const DISARM: &str = "if !client.disarm().await { log::warn!(\"[GEN] host did not acknowledge the disarm\"); }";
-const CLAIM_CALL: &str = "client.claim_mcp(&ctx.token)";
-const OFFER: &str = "ctx.reclaim.offer(Claimed::new(held, client.clone(), ctx.channel, ctx.epoch, ctx.endpoint.clone(), ctx.token.clone()));";
+const CLAIM_CALL: &str = "client.claim_mcp(client.own_token_or(&ctx.token))";
+const OFFER: &str = "ctx.reclaim.offer(Claimed::new(held, client.clone(), ctx.channel, ctx.epoch, ctx.endpoint.clone(), client.own_token_or(&ctx.token).to_owned()));";
 const SETTLE_CTX_BODY: &str = "SettleCtx { channel, epoch, endpoint: endpoint.to_owned(), token: port.host_token(), reclaim: port.reclaim().clone() }";
 const EXISTING_SITE: &str = "let listing = settle(&client, &settle_ctx(port, channel, epoch, &candidate.endpoint), deadline).await;";
 const RESERVED_EPOCH: &str = "let reserved = frozen.map_or(opened.epoch, |(_, epoch)| epoch);";

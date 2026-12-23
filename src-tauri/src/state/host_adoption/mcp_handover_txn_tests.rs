@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use termflow_pty_protocol::{encode, ArmDetachPurpose, Control, Frame, McpHoldReason, McpHoldSpec, MAX_FRAME_LEN};
 use tokio::task::JoinHandle;
 
-/// The credential the hold is authenticated with: not the sidecar's bearer token, and not any
-/// global, so a frame that carries the wrong one cannot match by accident.
+/// What the port offers a connection that has no token of its own. These connections have one
+/// (`HOST_TOKEN`), so a handover frame carrying this one is authenticated wrongly.
 const HOST_TOK: &str = "HOST_TOK_5e2a";
 const SIDECAR_TOKEN: &str = "sidecar-bearer-9c1d";
 const CONFIGURED: u16 = 4300;
@@ -226,7 +226,7 @@ async fn the_primary_gets_the_single_hold_with_the_launch_the_snapshot_and_the_r
     assert_eq!(holds.len(), 1, "exactly one hold on the primary");
     assert_eq!(hold_frames(&rig.world, "f1").len(), 0, "and none on the frozen host");
     let (_, token, spec) = &holds[0];
-    assert_eq!(token, HOST_TOK, "authenticated with the host token, never the sidecar's bearer");
+    assert_eq!(token, HOST_TOKEN, "authenticated with the host's own token, never the sidecar's bearer");
     assert_eq!(
         *spec,
         McpHoldSpec {
@@ -338,7 +338,7 @@ async fn a_snapshot_too_big_for_one_frame_reaches_the_host_without_its_tool_list
         tools_list_result: Some(list),
     };
     let payload = |spec: &McpHoldSpec| {
-        encode(&Frame::Ctrl(Control::HoldMcp { req: u64::MAX, token: HOST_TOK.into(), spec: spec.clone() })).len() - 5
+        encode(&Frame::Ctrl(Control::HoldMcp { req: u64::MAX, token: HOST_TOKEN.into(), spec: spec.clone() })).len() - 5
     };
     assert!(payload(&whole) > MAX_FRAME_LEN, "the premise: together the parts do not fit one frame");
 
@@ -348,7 +348,7 @@ async fn a_snapshot_too_big_for_one_frame_reaches_the_host_without_its_tool_list
     let holds = hold_frames(&world, CURRENT);
     assert_eq!(holds.len(), 1);
     let (_, token, spec) = &holds[0];
-    assert_eq!(token, HOST_TOK);
+    assert_eq!(token, HOST_TOKEN);
     assert_eq!(*spec, McpHoldSpec { tools_list_result: None, ..whole }, "the tool list went first; everything else is whole");
     assert!(payload(spec) <= MAX_FRAME_LEN);
     handed.release().await;
@@ -419,7 +419,7 @@ async fn an_accepted_hold_is_released_to_its_host_only_and_then_every_host_is_di
     assert_eq!(rig.world.mcp_state(CURRENT), McpState::Idle);
     assert_eq!(rig.since(CURRENT), ["HoldMcp", "ReleaseMcp", "Disarm"], "in that order");
     assert_eq!(rig.since("f1"), ["Disarm"], "the other armed host is disarmed and never sent a ReleaseMcp");
-    assert_eq!(release_frames(&rig.world, CURRENT), [HOST_TOK], "the release carries the same credential");
+    assert_eq!(release_frames(&rig.world, CURRENT), [HOST_TOKEN], "the release carries the same credential");
 }
 
 #[tokio::test]

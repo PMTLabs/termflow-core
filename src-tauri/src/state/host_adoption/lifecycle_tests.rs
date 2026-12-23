@@ -324,6 +324,63 @@ async fn arm_failure_on_second_rolls_back_first() {
     assert!(port.table().begin(HostChannel::Primary).is_ok(), "the failed offload reopens admission");
 }
 
+/// The client of every older host, told whether that host keeps its terminals unarmed.
+fn set_holds_unarmed(port: &FakePort, holds: bool) {
+    for host in port.frozen_hosts() {
+        host.client.set_holds_unarmed(holds);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_offload_goes_ahead_over_a_host_that_holds_without_an_arm() {
+    let (world, port) = adopted(&[("h1", HostSpec { no_arm_ack: true, ..HostSpec::default() })]).await;
+    set_holds_unarmed(&port, true);
+    let before = marks(&world, &[CURRENT, "h1"]);
+
+    let mut hold = begin_offload(&port).await.unwrap();
+    hold.arm_detach(600, "tok", Some(ArmDetachPurpose::Local)).await.expect("h1 keeps its terminals anyway");
+
+    assert_eq!(since(&world, CURRENT, before[0]), ["Arm"], "the host that armed stays armed");
+    assert_eq!(since(&world, "h1", before[1]), ["Arm", "Disarm"], "asked whether it still answers, and surely not armed");
+    let acked: Vec<_> = hold.acked_hosts().iter().map(|h| h.channel).collect();
+    assert_eq!(acked, [Some(HostChannel::Primary)], "an unarmed host is never offered the MCP port");
+    assert!(hold.release().await);
+    assert_eq!(since(&world, CURRENT, before[0]), ["Arm", "Disarm"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_holds_unarmed_still_refuses_when_it_is_silent_or_the_arm_is_a_siblings() {
+    // Neither the arm nor the disarm is answered: nothing shows the host is alive.
+    let deaf = HostSpec { no_arm_ack: true, no_release_ack: true, ..HostSpec::default() };
+    let (_world, port) = adopted(&[("h1", deaf)]).await;
+    set_holds_unarmed(&port, true);
+    let mut hold = begin_offload(&port).await.unwrap();
+    let err = hold.arm_detach(600, "tok", Some(ArmDetachPurpose::Local)).await.expect_err("a silent host is no evidence");
+    assert!(err.contains("h1"), "{err}");
+    drop(hold);
+
+    // A sibling's arm asks for a window the disconnect hold does not give.
+    let (world, port) = adopted(&[("h1", HostSpec { no_arm_ack: true, ..HostSpec::default() })]).await;
+    set_holds_unarmed(&port, true);
+    let before = marks(&world, &[CURRENT]);
+    assert!(matches!(sibling_arm(&port, 600).await, SiblingArm::Failed(e) if e.contains("h1")));
+    assert_eq!(since(&world, CURRENT, before[0]), ["Arm", "Disarm"], "all or none, as before");
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_host_that_holds_unarmed_does_not_excuse_another_that_does_not() {
+    let refuses = || HostSpec { no_arm_ack: true, ..HostSpec::default() };
+    let (world, port) = adopted(&[("h1", refuses()), ("h2", refuses())]).await;
+    port.frozen_hosts().iter().find(|h| h.endpoint == "h1").unwrap().client.set_holds_unarmed(true);
+    let before = marks(&world, &[CURRENT]);
+
+    let mut hold = begin_offload(&port).await.unwrap();
+    let err = hold.arm_detach(600, "tok", Some(ArmDetachPurpose::Local)).await.expect_err("h2 would lose its terminals");
+
+    assert!(err.contains("h2") && !err.contains("h1"), "only the host that cannot is named: {err}");
+    assert_eq!(since(&world, CURRENT, before[0]), ["Arm", "Disarm"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn offload_refuses_when_frozen_disconnected() {
     let (world, port) = adopted(&[("h1", HostSpec::default())]).await;

@@ -453,7 +453,8 @@ pub(super) trait AdoptionPort: Clone + Send + Sync + 'static {
     /// Snapshot of the registered frozen hosts.
     fn frozen_hosts(&self) -> Vec<FrozenHost>;
     fn next_frozen_id(&self) -> Result<FrozenId, String>;
-    /// The credential a host's lifecycle frames are authenticated with, the one `HoldMcp` used.
+    /// The credential a host's lifecycle frames are authenticated with when its connection
+    /// carries none of its own (`PtyHostClient::own_token_or`).
     /// Never the MCP sidecar's bearer token.
     fn host_token(&self) -> String;
     /// What the hosts report holding of the MCP port.
@@ -499,7 +500,8 @@ struct SettleCtx {
     /// A frozen host's reserved epoch, which is not yet published.
     epoch: u64,
     endpoint: String,
-    /// The host lifecycle token (`AdoptionPort::host_token`).
+    /// The host lifecycle token (`AdoptionPort::host_token`), for a connection that has none
+    /// of its own.
     token: String,
     reclaim: McpReclaim,
 }
@@ -512,13 +514,13 @@ fn settle_ctx<P: AdoptionPort>(port: &P, channel: HostChannel, epoch: u64, endpo
 /// says is held. Anything but a `held` leaves the registry as it was: the `Disarm` and listing that
 /// follow are today's.
 async fn reclaim_claim(client: &PtyHostClient, ctx: &SettleCtx) {
-    match client.claim_mcp(&ctx.token).await {
+    match client.claim_mcp(client.own_token_or(&ctx.token)).await {
         Ok(McpClaimOutcome::Held(Some(held))) => {
             log::info!(
                 "[MCP] {} holds port {} (configured {}, bind {})",
                 ctx.endpoint, held.port, held.configured_port, held.bind_host
             );
-            ctx.reclaim.offer(Claimed::new(held, client.clone(), ctx.channel, ctx.epoch, ctx.endpoint.clone(), ctx.token.clone()));
+            ctx.reclaim.offer(Claimed::new(held, client.clone(), ctx.channel, ctx.epoch, ctx.endpoint.clone(), client.own_token_or(&ctx.token).to_owned()));
         }
         Ok(McpClaimOutcome::Held(None)) => log::info!("[MCP] {} holds nothing", ctx.endpoint),
         Ok(McpClaimOutcome::NotCapable) => {}

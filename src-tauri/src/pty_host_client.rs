@@ -26,6 +26,10 @@ mod conn;
 mod endpoints;
 mod discovery;
 mod exe_origin;
+mod host_token;
+mod unarmed_hold;
+pub use host_token::resolve_token_for;
+pub use unarmed_hold::connection_holds_unarmed;
 pub use endpoints::{current_host_paths, running_generation, HostPaths};
 pub use discovery::{discover_hosts, generation_of_endpoint, generation_of_endpoint_in, HostCandidate, HostRole};
 
@@ -270,6 +274,9 @@ pub struct PtyHostClient {
     /// `HoldMcp`/`ReleaseMcp` may be sent to it. A legacy host fails to decode those
     /// variants and drops the connection, so the senders refuse without this bit.
     mcp_hold: Arc<std::sync::atomic::AtomicBool>,
+    /// True when this host is known to keep its terminals if the app exits without arming
+    /// it. Set only from [`connection_holds_unarmed`]; false until then.
+    holds_unarmed: Arc<std::sync::atomic::AtomicBool>,
     /// Permission controls are unsafe to send unless this connection advertised them.
     permissions: Arc<std::sync::atomic::AtomicBool>,
     ssh_prompt_registration: Arc<std::sync::atomic::AtomicBool>,
@@ -432,6 +439,15 @@ impl PtyHostClient {
     /// Whether this connection may be sent `HoldMcp`/`ReleaseMcp` (see field doc).
     pub fn mcp_hold(&self) -> bool {
         self.mcp_hold.load(Ordering::Acquire)
+    }
+
+    pub fn set_holds_unarmed(&self, v: bool) {
+        self.holds_unarmed.store(v, Ordering::Release);
+    }
+
+    /// Whether this host keeps its terminals without an arm (see field doc).
+    pub fn holds_unarmed(&self) -> bool {
+        self.holds_unarmed.load(Ordering::Acquire)
     }
 
     pub(crate) fn set_ssh_prompt_registration(&self, supported: bool) {
@@ -891,7 +907,7 @@ impl PtyHostClient {
                 Ok(deadline_ms)
             }
             _ => {
-                log::warn!("[HOTSWAP] arm_detach got NO ArmAck — refusing to proceed");
+                log::warn!("[HOTSWAP] arm_detach got NO ArmAck");
                 Err("pty-host: no ArmAck".to_string())
             }
         }
@@ -960,6 +976,12 @@ impl PtyHostClient {
 
     pub fn lifecycle_token(&self) -> &str {
         &self.lifecycle_token
+    }
+
+    /// The token this host knows us by: the connection's own, or `fallback` when it was
+    /// made without one.
+    pub fn own_token_or<'a>(&'a self, fallback: &'a str) -> &'a str {
+        if self.lifecycle_token.is_empty() { fallback } else { &self.lifecycle_token }
     }
 }
 
@@ -1154,6 +1176,7 @@ where
         shutdown_control: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         inherit_cursor: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         mcp_hold: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        holds_unarmed: Arc::default(),
         permissions: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         ssh_prompt_registration: Arc::default(),
         identity_cache,
@@ -1473,14 +1496,16 @@ fn spawn_sidecar_detached(
         .creation_flags(DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB)
         .spawn()
     {
-        Ok(_) => {
+        Ok(child) => {
+            unarmed_hold::note_started_here(child.id());
             log::info!("[HOTSWAP] pty-host spawned WITH job breakaway (update-survivable)");
             Ok(true)
         }
         Err(_) => {
-            base()
+            let child = base()
                 .creation_flags(DETACHED_PROCESS)
                 .spawn()?;
+            unarmed_hold::note_started_here(child.id());
             log::warn!(
                 "pty-host: spawned WITHOUT job breakaway; hot-swap survival not guaranteed"
             );
@@ -1561,8 +1586,10 @@ pub async fn connect_or_spawn(
             let paths = current_host_paths();
             #[cfg(target_os = "macos")]
             {
-                spawned = Some(macos_spawn::spawn_sidecar_detached(sidecar, build_id, pipe, token,
-                    paths.record.as_deref(), paths.log.as_deref())?);
+                let started = macos_spawn::spawn_sidecar_detached(sidecar, build_id, pipe, token,
+                    paths.record.as_deref(), paths.log.as_deref())?;
+                unarmed_hold::note_started_here(started.pid);
+                spawned = Some(started);
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -1655,7 +1682,8 @@ fn spawn_sidecar_detached(
             Ok(())
         });
     }
-    c.spawn()?;
+    let child = c.spawn()?;
+    unarmed_hold::note_started_here(child.id());
     Ok(true)
 }
 
@@ -1714,14 +1742,19 @@ fn unix_runtime_dir() -> String {
     format!("/tmp/termflow-{user}")
 }
 
+fn token_from_env() -> Option<String> {
+    std::env::var("TERMFLOW_PTY_TOKEN").ok().filter(|t| !t.is_empty())
+}
+
 /// A launch token shared by all app instances (persisted to a per-user temp
 /// file) so a hot-swapped instance can still arm the SAME running sidecar.
 /// Created on first use. Same trust scope as the owner-only pipe.
+///
+/// Only the seed for a host's own token: see [`resolve_token_for`], which a connection to
+/// a host must use.
 pub fn resolve_token() -> String {
-    if let Ok(t) = std::env::var("TERMFLOW_PTY_TOKEN") {
-        if !t.is_empty() {
-            return t;
-        }
+    if let Some(token) = token_from_env() {
+        return token;
     }
     let user = std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))

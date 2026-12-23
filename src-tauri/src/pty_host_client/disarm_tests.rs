@@ -46,6 +46,7 @@ fn client() -> (PtyHostClient, tokio::sync::mpsc::UnboundedReceiver<Frame>) {
             shutdown_control: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             inherit_cursor: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mcp_hold: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            holds_unarmed: Arc::default(),
             permissions: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             ssh_prompt_registration: Arc::default(),
             identity_cache: Arc::default(),
@@ -223,6 +224,14 @@ async fn shutdown_retries_before_giving_up() {
     let (c, out_rx) = client();
     responder(out_rx, c.pending.clone(), 1);
     assert!(c.shutdown().await);
+}
+
+#[test]
+fn a_connection_without_a_token_of_its_own_uses_the_fallback() {
+    let (mut client, _rx) = client();
+    assert_eq!(client.own_token_or("shared"), "tok");
+    client.lifecycle_token = Arc::default();
+    assert_eq!(client.own_token_or("shared"), "shared");
 }
 
 /// A legacy host (no `CAP_SHUTDOWN_CONTROL`) tears down on the disconnect

@@ -95,6 +95,7 @@ pub(crate) async fn handover(
         return None;
     };
     let holder = choose_holder(acked)?;
+    let host_token = holder.client.own_token_or(host_token);
     let snapshot = mcp_snapshot(&launch, SNAPSHOT_BUDGET).await;
     let spec = fit_to_frame(
         McpHoldSpec {
@@ -234,7 +235,7 @@ fn spawn_cleanup(parts: Parts) -> Option<tokio::task::JoinHandle<(Cleanup, bool)
 async fn cleanup(parts: Parts) -> (Cleanup, bool) {
     let Parts { hold, op, target, sent, host_token } = parts;
     let outcome = match (&sent, &target) {
-        (SentState::Accepted, Some(target)) => match target.release_mcp(&host_token).await {
+        (SentState::Accepted, Some(target)) => match target.release_mcp(target.own_token_or(&host_token)).await {
             Ok(McpReleaseOutcome::Released { was_holding }) => Cleanup::Released { was_holding },
             Ok(McpReleaseOutcome::NotCapable) => Cleanup::Unconfirmed("the host no longer advertises the hold".into()),
             Err(e) => Cleanup::Unconfirmed(e),
@@ -266,7 +267,8 @@ pub(crate) trait HandoverPort {
     fn network_op_lock(&self) -> Arc<tokio::sync::Mutex<()>>;
     /// The launch record and configured port, read only once the lock is held.
     fn read_inputs(&self) -> HandoverInputs;
-    /// The credential the hold is authenticated with, the one the arm used.
+    /// The credential the hold is authenticated with when the holder's connection has none of
+    /// its own, as for the arm.
     fn host_token(&self) -> String;
 }
 

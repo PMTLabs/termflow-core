@@ -361,30 +361,53 @@ async fn disarm_hosts(hosts: &[Named]) -> bool {
     acked.into_iter().all(|ok| ok)
 }
 
-/// Arm every host, or none. The hosts are asked together; if any refuses, every
-/// host that was asked is disarmed again, the refusing one included, because an
-/// arm whose acknowledgement was lost may still have taken effect.
+/// Whether a host that did not acknowledge its arm will keep its terminals all the same.
+/// Only for an arm of our own exit (`Local`), whose window is the one such a host gives a
+/// disconnect it was not told about. The disarm settles what the lost arm left behind and
+/// shows the host is still answering.
+async fn left_unarmed(name: &str, client: &PtyHostClient, purpose: Option<ArmDetachPurpose>) -> bool {
+    if purpose != Some(ArmDetachPurpose::Local) || !client.holds_unarmed() || !client.disarm().await {
+        return false;
+    }
+    log::warn!(
+        "[HOTSWAP] {name} will not arm; going ahead because it holds its terminals for the same window \
+         when the app disconnects without a shutdown"
+    );
+    true
+}
+
+/// Arm every host, or none, and return the armed ones. The hosts are asked together; if
+/// any refuses, every host that was asked is disarmed again, the refusing one included,
+/// because an arm whose acknowledgement was lost may still have taken effect. A host that
+/// keeps its terminals without an arm (see [`left_unarmed`]) is not a refusal: it is left
+/// out of the answer.
 async fn arm_hosts(
     hosts: &[Named],
     timeout_secs: u64,
     token: &str,
     purpose: Option<ArmDetachPurpose>,
-) -> Result<(), String> {
-    let results = join_all(hosts.iter().map(|(name, client)| async move {
-        let host_token = if client.lifecycle_token().is_empty() {
-            token
-        } else {
-            client.lifecycle_token()
-        };
-        let result = client.arm_detach(timeout_secs, host_token, purpose).await;
+) -> Result<Vec<Named>, String> {
+    let results = join_all(hosts.iter().map(|host| async move {
+        let (name, client) = host;
+        let result = client.arm_detach(timeout_secs, client.own_token_or(token), purpose).await;
         log::info!("[GEN] arm {name}: acknowledged={}", result.is_ok());
-        (name, result)
+        match result {
+            Ok(_) => Ok(Some(host.clone())),
+            Err(_) if left_unarmed(name, client, purpose).await => Ok(None),
+            Err(e) => Err(format!("{name}: {e}")),
+        }
     }))
     .await;
-    let failed: Vec<String> =
-        results.iter().filter_map(|(name, result)| result.as_ref().err().map(|e| format!("{name}: {e}"))).collect();
+    let mut armed = Vec::new();
+    let mut failed = Vec::new();
+    for result in results {
+        match result {
+            Ok(host) => armed.extend(host),
+            Err(e) => failed.push(e),
+        }
+    }
     if failed.is_empty() {
-        return Ok(());
+        return Ok(armed);
     }
     log::warn!("[HOTSWAP] could not arm every host ({}); releasing the others", failed.join("; "));
     disarm_hosts(hosts).await;
@@ -449,7 +472,9 @@ impl Hold {
     /// Arm every owned host, or none: if one refuses, those already armed are
     /// disarmed before the error is returned. A relaunch hold is the exception:
     /// only the current host must arm, and any other host that will not is
-    /// released again and left out while the rest stay armed.
+    /// released again and left out while the rest stay armed. A host that keeps its
+    /// terminals without an arm does not refuse either (see [`left_unarmed`]); it is not
+    /// among [`Hold::acked_hosts`].
     ///
     /// Exit may take the table over from this hold at any moment, and a host that
     /// is armed when it is shut down holds its shells for the whole arm window
@@ -473,10 +498,13 @@ impl Hold {
         let previous = std::mem::replace(&mut self.armed, named.clone());
         let (optional, required): (Vec<Named>, Vec<Named>) =
             named.into_iter().partition(|(name, _)| self.tolerated.contains(name));
-        if let Err(e) = arm_hosts(&required, timeout_secs, token, purpose).await {
-            self.armed = previous;
-            return Err(e);
-        }
+        let mut armed = match arm_hosts(&required, timeout_secs, token, purpose).await {
+            Ok(armed) => armed,
+            Err(e) => {
+                self.armed = previous;
+                return Err(e);
+            }
+        };
         // Exit does not wait past its bound for a slow acknowledgement above: when it
         // has taken the table over meanwhile, the others are not armed at all.
         if let Err(exiting) = refuse_if_exiting(&self.table) {
@@ -484,16 +512,15 @@ impl Hold {
             self.armed = previous;
             return Err(exiting);
         }
-        let mut armed = required;
         // Each of the others stands on its own: one that will not arm is released
         // again and left out, and the rest stay armed.
         let results = join_all(optional.iter().map(|host| async move {
             arm_hosts(std::slice::from_ref(host), timeout_secs, token, purpose).await
         }))
         .await;
-        for (host, result) in optional.into_iter().zip(results) {
+        for result in results {
             match result {
-                Ok(()) => armed.push(host),
+                Ok(host) => armed.extend(host),
                 Err(e) => log::warn!("[HOTSWAP] continuing without arming every host: {e}"),
             }
         }
@@ -929,9 +956,9 @@ pub(super) async fn sibling_disarm<P: LifecyclePort>(port: &P) -> bool {
 
 /// A connection that does nothing with what the host sends: exit only wants the
 /// host to hear one frame.
-fn inert_deps() -> PtyHostDeps {
+fn inert_deps(lifecycle_token: String) -> PtyHostDeps {
     PtyHostDeps {
-        lifecycle_token: crate::pty_host_client::resolve_token(),
+        lifecycle_token,
         output_tx: tokio::sync::broadcast::channel::<crate::state::ChannelPayload>(1).0,
         output_produced: Arc::new(AtomicU64::new(0)),
         on_exit: Arc::new(|_, _, _| {}),
@@ -944,7 +971,8 @@ fn inert_deps() -> PtyHostDeps {
 
 impl<R: Runtime> LifecyclePort for AppState<R> {
     async fn connect_for_exit(&self, candidate: &HostCandidate) -> Result<PtyHostClient, String> {
-        connect_existing(&candidate.endpoint, EXIT_REACH_BOUND, inert_deps())
+        let deps = inert_deps(crate::pty_host_client::resolve_token_for(&candidate.endpoint));
+        connect_existing(&candidate.endpoint, EXIT_REACH_BOUND, deps)
             .await
             .map_err(|e| format!("could not connect to {}: {e}", candidate.endpoint))
     }
