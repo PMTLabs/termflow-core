@@ -167,6 +167,9 @@ export const PaneManager: React.FC<PaneManagerProps> = ({
     }
   }, [dispatch, tabId]);
 
+  // False for a stale id that is not in this tree: the splits then render normally.
+  const maximizeInEffect = !!maximizedPaneId && !!paneTree && subtreeContainsLeaf(paneTree, maximizedPaneId);
+
   // `isRoot` is true only for the top-level node. A solo terminal (the tab has a
   // single pane) is exactly the case where that root node is itself a terminal —
   // splits always have 2 children, so any nested terminal has siblings. We pass
@@ -180,6 +183,7 @@ export const PaneManager: React.FC<PaneManagerProps> = ({
           terminalId={node.terminalId}
           isActive={node.id === activePaneId}
           isTabActive={isTabActive}
+          hiddenByMaximize={maximizeInEffect && node.id !== maximizedPaneId}
           solo={isRoot}
           maximized={node.id === maximizedPaneId}
           onSplit={(direction) => handleSplit(node.id, direction)}
@@ -219,7 +223,7 @@ export const PaneManager: React.FC<PaneManagerProps> = ({
         {[renderPane(node.children[0]), renderPane(node.children[1])]}
       </SplitPane>
     );
-  }, [activePaneId, maximizedPaneId, handleSplit, handleClose, handleFocus, handleResize, handleToggleMaximize, isTabActive]);
+  }, [activePaneId, maximizedPaneId, maximizeInEffect, handleSplit, handleClose, handleFocus, handleResize, handleToggleMaximize, isTabActive]);
 
   // Resolve a friendly name for the pane awaiting close confirmation.
   const findPaneName = (node: PaneNode | null, paneId: string): string | null => {

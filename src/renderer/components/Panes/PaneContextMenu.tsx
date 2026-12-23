@@ -4,7 +4,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { store, RootState } from '../../store';
 import { findLeaf } from '../../store/slices/paneTreeOps';
 import { setAgentColorScheme, removeAgentColorScheme } from '../../store/slices/settingsSlice';
-import { toggleMaximizePane, setPaneTitleColor } from '../../store/slices/panesSlice';
+import { focusPaneInTab, toggleMaximizePane, setPaneTitleColor } from '../../store/slices/panesSlice';
 import { BellIcon } from '../UI/BellIcon';
 import { agentSchemeTracker } from '../../services/AgentSchemeTracker';
 import { detachPaneToNewWindow } from './dnd/detach';
@@ -217,6 +217,9 @@ export const PaneContextMenu: React.FC<PaneContextMenuProps> = ({
       }
     }
     if (owningTabId) {
+      // A right-click does not select the pane; without this, maximizing an unselected
+      // one leaves the keyboard on a pane that is now hidden.
+      dispatch(focusPaneInTab({ tabId: owningTabId, paneId }));
       dispatch(toggleMaximizePane({ tabId: owningTabId, paneId }));
     }
     onClose();

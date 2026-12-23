@@ -88,6 +88,8 @@ interface TerminalDisplayProps {
   // True when this terminal is the active pane of the active tab. Drives focus:
   // autofocus-on-mount and refocus when the tab/pane is (re)activated.
   shouldFocus?: boolean;
+  // This pane is maximized. Toggling it returns keyboard focus to the terminal.
+  maximized?: boolean;
   // The tab's shell profile id (e.g. 'cmd', 'powershell', 'bash'), passed straight
   // through to the engine so it can gate the Ctrl+Backspace/Ctrl+Delete word-delete
   // shim (see TerminalEngineOptions.shellType).
@@ -125,6 +127,7 @@ export const TerminalDisplay: React.FC<TerminalDisplayProps> = ({
   fontWeightBold,
   isActive = true,
   shouldFocus = true,
+  maximized = false,
   shellType,
   awaitingFirstOutput = false,
   onFirstOutput,
@@ -849,11 +852,13 @@ export const TerminalDisplay: React.FC<TerminalDisplayProps> = ({
   // the active tab (e.g. switching back to a tab, or selecting a pane). xterm is
   // otherwise only focused on first mount + on click, so a tab switch would leave
   // the cursor on document.body and the user unable to type until they click.
+  // `maximized` is a trigger only: clicking the header's maximize/restore button
+  // moves focus to that button without changing `shouldFocus`.
   useEffect(() => {
     if (shouldFocus) {
       engineRef.current?.focus();
     }
-  }, [shouldFocus]);
+  }, [shouldFocus, maximized]);
 
   // Propagate font-size changes.
   useEffect(() => {
