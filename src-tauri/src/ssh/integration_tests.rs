@@ -401,13 +401,21 @@ async fn ssh_integration_registered_commands_round_trip_wire_payloads() {
         "knownHostsPaths":pin["knownHostsPaths"]},"processIncarnation":PROCESS,"ownerIncarnation":pi});
     assert_eq!(started, json!({"terminalId":T,"connectionId":id,"attempt":authoritative,
         "revision":seq,"launchSeq":seq,"stage":"preparing"}));
-    let query = r.ok("ssh_terminal_launch_state", json!({"terminalId":T,"attempt":attempt})).await;
+    // The password prompt is still open in the app, so once the driver has looked, the launch
+    // waits on that prompt instead of typing. Wait for that rather than race the first look.
+    let query = timeout(WAIT, async {
+        loop {
+            let query = r.ok("ssh_terminal_launch_state", json!({"terminalId":T,"attempt":attempt})).await;
+            if query["stage"] != "preparing" {
+                break query;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }).await.expect("the launch driver never looked");
     let query_seq = query["launchSeq"].as_u64().unwrap();
-    let query_stage = string(&query, "stage");
-    assert!(matches!(query_stage.as_str(), "preparing" | "waiting-ready"));
-    assert!(query_seq >= seq);
+    assert!(query_seq > seq);
     assert_eq!(query, json!({"terminalId":T,"connectionId":id,"attempt":authoritative,
-        "revision":query_seq,"launchSeq":query_seq,"stage":query_stage}));
+        "revision":query_seq,"launchSeq":query_seq,"stage":"waiting-trust"}));
     let cancelled = r.ok("ssh_terminal_cancel_launch", json!({"terminalId":T,"attempt":attempt})).await;
     let cancel_seq = cancelled["launchSeq"].as_u64().unwrap();
     assert!(cancel_seq > query_seq);
