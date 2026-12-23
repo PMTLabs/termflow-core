@@ -144,7 +144,8 @@ async fn exit_disarms_shuts_down_and_closes_every_host() {
 
 #[tokio::test(start_paused = true)]
 async fn exit_closes_every_terminal_of_a_host_that_refuses_the_shutdown() {
-    let refusing = HostSpec { refuses_shutdown: true, ..holding(&[("k1", 11), ("k2", 12)]) };
+    // Above any pid the OS hands out: the exit waits for these processes to be gone.
+    let refusing = HostSpec { refuses_shutdown: true, ..holding(&[("k1", u32::MAX - 11), ("k2", u32::MAX - 12)]) };
     let (world, port) = adopted(&[("h1", refusing)]).await;
     let from = marks(&world, &["h1"])[0];
 
