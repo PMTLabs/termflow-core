@@ -377,6 +377,8 @@ export interface ElectronAPI extends SshAPI, SshMetricsAPI {
 
   // Quit the app after the user confirms the in-app close dialog (Tauri only)
   confirmCloseApp?: () => Promise<void>;
+  /** Whether closing this window quits the app (it is the main or the last one). */
+  closeQuitsApp?: () => Promise<boolean>;
   /** Plan 018: report that this window has persisted its session (quit handshake). */
   flushSessionAck?: () => Promise<void>;
   /** Plan 018: every window id the backend registry currently holds. */

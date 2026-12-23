@@ -87,7 +87,7 @@ test('pane_factory_detector_finds_unfamiliar_factories_and_whitelists_not_commen
 // Each entry names the disposition tested in the T9 suite nearest the owner.
 // Counts matter: a new whitelist in an ALREADY known file still requires a test.
 const tested: Record<string, string[]> = {
-  'App.tsx': ['terminal', 'split', 'tabPanes'], // REST pane info (descriptive only); local API mode 0 input
+  'App.tsx': ['terminal', 'split', 'tabPanes', 'tabPanes'], // REST pane info (descriptive only); local API mode 0 and recovered-session input
   'store/index.ts': ['paneTree'], // diagnostic projection, not persistence
   'store/slices/paneTreeOps.ts': ['split', 'typed node'], // insert/move/swap
   'store/slices/panesSlice.ts': ['paneTree+treesByTabId', 'terminal', 'terminal', 'terminal', 'terminal', 'terminal', 'becomes split', 'becomes split'],
@@ -97,6 +97,7 @@ const tested: Record<string, string[]> = {
   'services/apiCreatedTab.ts': ['terminal', 'terminal', 'paneTree'], // mode 0 and fallback, both local
   'services/folderTab.ts': ['terminal'], // local even with tagged neighbors
   'services/layoutUndo.ts': ['paneTree+tabPanes+treesByTabId'], // one-deep, window-scoped undo ingress
+  'services/recoveredTabs.ts': ['tabPanes', 'typed node'], // sanitized saved panes keep their tag; archived session is sanitized when read
   'services/restoreHiddenAgentTerminals.ts': ['terminal'], // local (no saved intent)
   'services/sshLaunch.ts': ['terminal'], // sole factory for saved SSH intent
   'services/sshPanePersistence.ts': ['typed node', 'typed node'], // typed returns preserve non-SSH fields

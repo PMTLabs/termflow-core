@@ -9,6 +9,8 @@
 
 import { paneIncarnations } from './paneIncarnations';
 import { markProvisionalRecovery } from './provisionalRecovery';
+import { rebuildTabs, terminalsIn } from './recoveredTabs';
+import type { KeyValueStore } from './sessionKeepSet';
 
 export interface ApiCreatedTabOptions {
   targetTabId: string;
@@ -298,4 +300,39 @@ export function runApiCreateMode0(
   deps.notifyTabCreated?.({ terminalId, tabId: targetTabId, name });
 
   return { targetTabId, leafId, paneTree };
+}
+
+export type RecoveredSession = Parameters<typeof runApiCreateMode0>[0];
+
+/**
+ * Show the live pty-host sessions no pane claims. Those a saved session remembers come
+ * back in the tabs and splits they were in; any other gets a tab of its own (Mode 0).
+ */
+export function runRecoveredSessions(
+  details: RecoveredSession[],
+  deps: ApiCreateMode0Deps & { storage: KeyValueStore },
+): void {
+  const byLeaf = new Map(details.map(detail => [resolveApiCreateIds(detail).leafId!, detail]));
+  const { rebuilt, unknown } = rebuildTabs(
+    [...byLeaf].map(([terminalId, d]) => ({ terminalId, sessionKey: d.sessionKey!, elevated: d.elevated === true })),
+    deps.storage,
+    { tabExists: deps.tabExists, generateId: deps.generateId },
+  );
+  let { tabCount } = deps;
+  for (const { tab, tree } of rebuilt) {
+    // The same order as Mode 0, for the same reasons.
+    const panes = terminalsIn(tree);
+    paneIncarnations.prepare(panes.map(p => ({ paneId: p.id, leaf: p.terminalId!, restore: true, override: p.sessionKey })));
+    panes.forEach(p => markProvisionalRecovery(p.terminalId!));
+    deps.tabPanes[tab.id] = tree;
+    const first = tabCount++ === 0;
+    deps.dispatch(deps.addTab({ ...tab, isActive: first }));
+    deps.dispatch(deps.addTabTree({ tabId: tab.id, tree }));
+    if (first) {
+      deps.dispatch(deps.setActiveTab(tab.id));
+      deps.dispatch(deps.setActiveTabId(tab.id));
+    }
+    panes.forEach(p => deps.notifyTabCreated?.({ terminalId: p.terminalId, tabId: tab.id, name: p.name }));
+  }
+  for (const { terminalId } of unknown) runApiCreateMode0(byLeaf.get(terminalId)!, { ...deps, tabCount: tabCount++ });
 }

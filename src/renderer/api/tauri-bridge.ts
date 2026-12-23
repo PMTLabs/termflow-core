@@ -243,6 +243,8 @@ interface ElectronAPI extends SshAPI, SshMetricsAPI {
   sendToMain: (channel: string, data: any) => void;
   checkConnectionHealth: () => Promise<Array<{name: string; url: string; healthy: boolean; active_clients?: number; conflict?: boolean}>>;
   confirmCloseApp: () => Promise<void>;
+  /** Whether closing this window quits the app (it is the main or the last one). */
+  closeQuitsApp: () => Promise<boolean>;
   /** Plan 018: report that this window has persisted its session, so a quit can proceed. */
   flushSessionAck: () => Promise<void>;
   /** Plan 018: every window id the backend registry currently holds. */
@@ -896,6 +898,8 @@ const tauriBridge: ElectronAPI = {
   confirmCloseApp: async () => {
     await invoke('confirm_close_app');
   },
+
+  closeQuitsApp: () => invoke<boolean>('close_quits_app'),
 
   // Plan 018: the quit handshake, and the live window list the orphan sweep
   // measures against.

@@ -694,13 +694,18 @@ async fn release_host(name: &str, client: &PtyHostClient, deadline: Option<Insta
     log::info!("[GEN] releasing {name}: disarm, shutdown, transport close");
     let announce = async {
         let mut problem = None;
-        if !client.disarm().await {
+        let answering = client.disarm().await;
+        if !answering {
             log::error!(
                 "quit: {name} never acknowledged the disarm; it may keep holding sessions after we exit"
             );
             problem = Some("the disarm was not acknowledged".to_string());
         }
         if !client.shutdown().await {
+            if answering && client.end_every_session().await {
+                log::warn!("quit: {name} refused the shutdown; its terminals were closed one by one");
+                return problem;
+            }
             log::error!(
                 "quit: {name} never acknowledged the shutdown; it will hold live sessions as a \
                  crash until its retention window expires"

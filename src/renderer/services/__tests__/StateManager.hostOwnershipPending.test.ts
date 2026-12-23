@@ -380,7 +380,7 @@ test('persisted tree installer census requires registration before every install
   scan(renderer);
   expect(otherInstallers).toEqual({
     'App.tsx': 1, // fresh API tab/split fallback; reserved recovery uses apiCreatedTab
-    'services/apiCreatedTab.ts': 1, // fresh API leaf, already-bound process, or reserved recovery
+    'services/apiCreatedTab.ts': 2, // fresh API leaf, already-bound process, or reserved recovery; rebuilt recovery tabs, prepared first
     'services/restoreHiddenAgentTerminals.ts': 1, // already-bound live process
     'services/folderTab.ts': 1, // fresh "Open in TermFlow" leaf, cwd keyed by its own terminalId
     'services/sshLaunch.ts': 1, // fresh saved SSH leaf committed before tab publication

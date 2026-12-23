@@ -69,6 +69,7 @@ import { openSettingsTab, installSettingsRouting } from './services/openSettings
 import { SHORTCUT_ACTIONS, findConflict } from './services/shortcutActions';
 import { applyEffectiveThemes, applyActivePaneBackground } from './store/terminalTheme';
 import { refreshGlyphAtlases } from '@termflow/terminal-core';
+import { addTabTree, setActiveTabId } from './store/slices/panesSlice';
 import { addTab, markTabExited, flagTabActivity, setActiveTab } from './store/slices/tabsSlice';
 import { RootState, store } from './store';
 import { terminalTitleColor } from './store/titleColor';
@@ -76,7 +77,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getAllTerminalIds, resolveExitedTabId, resolveProcessExitClose } from './store/slices/paneTreeOps';
 import { closeEventFor } from './components/Canvas/canvasClose';
 import { resolveActivityTabId, type ExternalActivityDetail } from './services/externalActivity';
-import { buildApiCreatedTab, buildApiFallbackPane, resolveApiCreateIds, runApiCreateMode0 } from './services/apiCreatedTab';
+import { buildApiCreatedTab, buildApiFallbackPane, resolveApiCreateIds, runApiCreateMode0, runRecoveredSessions, type RecoveredSession } from './services/apiCreatedTab';
+import { recoveryCollector, terminalsIn } from './services/recoveredTabs';
 import { runningActivityTracker } from './services/RunningActivityTracker';
 import { notificationService } from './services/NotificationService';
 import { resolveActivation } from './services/notificationRouting';
@@ -135,7 +137,7 @@ const App: React.FC = () => {
 
   // Whether the "quit the app?" confirmation dialog is showing.
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
-  const [isLastWindow, setIsLastWindow] = useState(true);
+  const [closeQuitsApp, setCloseQuitsApp] = useState(true);
   // When the last cwd refresh STARTED, to throttle the visibilitychange trigger
   // (see handleVisibilityChange). A ref, not state: it must not re-render.
   const lastCwdRefreshAt = useRef(0);
@@ -143,18 +145,15 @@ const App: React.FC = () => {
 
   // The native window close is intercepted in Rust (prevent_close) and forwarded
   // as `app:close-requested`; show an in-app confirm before actually closing. The
-  // confirm wording (and Rust's behavior) differ for the last window (quit app)
-  // vs a secondary window (close just that window).
+  // confirm wording (and Rust's behavior) differ for the main or last window (quit
+  // the app, every window included) vs a secondary window (close just that window).
   useEffect(() => {
     const handleCloseRequested = async () => {
       try {
-        const { getAllWindows } = await import('@tauri-apps/api/window');
-        // Exclude the hidden tab tear-off preview window from the count, else it
-        // looks like a second window and we'd say "Close Window" instead of "Quit".
-        const real = (await getAllWindows()).filter((w) => w.label !== 'drag-preview');
-        setIsLastWindow(real.length <= 1);
+        const quits = await window.electronAPI?.closeQuitsApp?.();
+        setCloseQuitsApp(quits ?? true);
       } catch {
-        setIsLastWindow(true);
+        setCloseQuitsApp(true);
       }
       setShowCloseConfirm(true);
     };
@@ -1115,6 +1114,33 @@ const App: React.FC = () => {
     // TODO: Open settings modal when implemented
   };
 
+  const collectRecovered = useRef(recoveryCollector<RecoveredSession>((sessions) => {
+    if (paneIncarnations.ended) return;
+    const { tabs, panes, settings } = store.getState();
+    // The backend repeats itself until a session is attached; one already on its way is not a second one.
+    const shown = new Set(Object.values(panes.treesByTabId).flatMap(terminalsIn).map(pane => pane.sessionKey));
+    const waiting = sessions.filter(session => !shown.has(session.sessionKey));
+    if (waiting.length === 0) return;
+    if (!(window as any).tabPanes) (window as any).tabPanes = {};
+    runRecoveredSessions(waiting, {
+      dispatch: store.dispatch,
+      storage: localStorage,
+      generateId,
+      defaultProfile: settings.defaultProfile,
+      registerExistingTerminal: () => { /* a recovered session is attached by its pane */ },
+      tabPanes: (window as any).tabPanes,
+      tabExists: id => tabs.tabs.some(tab => tab.id === id),
+      activateOnApiCreate: !!settings.activateTabOnApiCreate,
+      tabCount: tabs.tabs.length,
+      addTab,
+      addTabTree,
+      setActiveTab,
+      setActiveTabId,
+      titleColorForTerminal: () => undefined,
+      notifyTabCreated: payload => window.electronAPI?.sendToMain('api:terminalTabCreated', { ...payload, success: true }),
+    });
+  })).current;
+
   const handleAPICreateTerminalTab = async (event: CustomEvent) => {
     try {
       const options = event.detail as {
@@ -1209,6 +1235,11 @@ const App: React.FC = () => {
         const tabColor = store.getState().tabs.tabs.find((t: any) => t.id === splitTabId)?.titleColor;
         return c === tabColor ? undefined : c;
       };
+
+      if (options.sessionKey && !paneId && !tabId) {
+        collectRecovered(options);
+        return;
+      }
 
       if (terminalId && !paneId && (!tabId || !tabExists(tabId))) {
         // Mode 0: Create a NEW tab for a backend-spawned terminal that has no
@@ -1922,9 +1953,9 @@ const App: React.FC = () => {
 
       <ConfirmDialog
         isOpen={showCloseConfirm}
-        title={isLastWindow ? 'Quit Auto Terminal' : 'Close Window'}
-        message={isLastWindow
-          ? 'Are you sure you want to quit? All open terminals and running processes will be terminated.'
+        title={closeQuitsApp ? 'Quit Auto Terminal' : 'Close Window'}
+        message={closeQuitsApp
+          ? 'Are you sure you want to quit? Every window closes, and all open terminals and running processes will be terminated.'
           : 'Close this window? Its terminals and running processes will be terminated. Other windows stay open.'}
         onConfirm={async () => {
           setShowCloseConfirm(false);
@@ -1939,13 +1970,13 @@ const App: React.FC = () => {
           // wait on a process scan. Past this budget we save what we have — a
           // stale directory is a far better outcome than a quit that looks hung.
           await saveStateWithCwds(500);
-          // Rust decides: destroy just this window, or exit if it's the last one.
+          // Rust decides: destroy just this window, or exit if it's the main or last one.
           window.electronAPI?.confirmCloseApp?.();
         }}
         onCancel={() => setShowCloseConfirm(false)}
         destructive
-        confirmText={isLastWindow ? 'Quit' : 'Close Window'}
-        confirmMnemonic={isLastWindow ? 'Q' : 'C'}
+        confirmText={closeQuitsApp ? 'Quit' : 'Close Window'}
+        confirmMnemonic={closeQuitsApp ? 'Q' : 'C'}
         cancelText="Cancel"
         cancelMnemonic="A"
       />

@@ -317,26 +317,40 @@ pub fn quit_app(app_handle: tauri::AppHandle) {
     flush_then_exit(&app_handle);
 }
 
+/// Whether closing window `label` quits the app: the main window does, whatever else is
+/// open, and so does the last window. Any other window closes alone.
+fn closing_quits(label: &str, main: &str, real_windows: usize) -> bool {
+    label == main || real_windows <= 1
+}
+
+fn window_close_quits(window: &tauri::Window) -> bool {
+    let app = window.app_handle();
+    // The hidden tab tear-off preview window doesn't count as a real window.
+    let count = app.webview_windows().keys().filter(|label| label.as_str() != "drag-preview").count();
+    let main = app
+        .try_state::<AppState>()
+        .map_or_else(|| "main".to_string(), |s| s.resolve_main_window_label());
+    closing_quits(window.label(), &main, count)
+}
+
+/// What the close dialog has to announce: the same answer `confirm_close_app` acts on.
+#[tauri::command]
+pub fn close_quits_app(window: tauri::Window) -> bool {
+    window_close_quits(&window)
+}
+
 /// Exit the app after the user confirms the close in the in-app dialog.
 /// Uses exit() (not window.close()) so it doesn't re-trigger CloseRequested.
 #[tauri::command]
 pub fn confirm_close_app(app_handle: tauri::AppHandle, window: tauri::Window) {
-    // Only the last remaining window quits the whole app; closing any other
-    // window just destroys that window (its panes/PTYs are confirmed per-window).
-    // The hidden tab tear-off preview window doesn't count as a real window.
-    let count = app_handle
-        .webview_windows()
-        .keys()
-        .filter(|label| label.as_str() != "drag-preview")
-        .count();
-    if count <= 1 {
-        log::info!("Last window confirmed close; exiting app.");
+    if window_close_quits(&window) {
+        log::info!("Window '{}' confirmed close; exiting app.", window.label());
         // This window has already saved (the renderer awaits saveStateWithCwds
-        // before invoking us), but any OTHER window still alive — a hidden one,
-        // or one mid-teardown — has not, and exit() would skip its unload.
+        // before invoking us), but every OTHER window still open has not, and
+        // exit() would skip its unload.
         flush_then_exit(&app_handle);
     } else {
-        log::info!("Closing window '{}' ({} window(s) remain).", window.label(), count - 1);
+        log::info!("Closing window '{}'; the main window stays open.", window.label());
         if let Err(e) = window.destroy() {
             log::warn!("Failed to destroy window '{}': {}", window.label(), e);
         }
@@ -1035,3 +1049,15 @@ mod freedesktop_icon_tests {
     }
 }
 
+#[cfg(test)]
+mod close_tests {
+    use super::closing_quits;
+
+    #[test]
+    fn the_main_window_and_the_last_window_quit_the_app() {
+        assert!(closing_quits("main", "main", 3), "main, with others open");
+        assert!(closing_quits("window-a", "window-a", 2), "a window promoted to main");
+        assert!(closing_quits("window-a", "main", 1), "the last one");
+        assert!(!closing_quits("window-a", "main", 2), "any other window closes alone");
+    }
+}

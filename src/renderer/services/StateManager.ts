@@ -25,6 +25,7 @@ import { isVirtualTab } from './tabKinds';
 import { sessionStateKey, isSlotZero } from './windowScope';
 import { unionKeepSet } from './sessionKeepSet';
 import { sweepOrphanSessions } from './sessionOrphans';
+import { archiveSession, regroupRecoveredTabs } from './recoveredTabs';
 import {
   CanvasPersisted, SIDEBAR_MIN, SIDEBAR_MAX, SIDEBAR_ZOOM_MIN, SIDEBAR_ZOOM_MAX, hydrateCanvas,
 } from '../store/slices/canvasSlice';
@@ -395,6 +396,7 @@ class StateManagerClass {
       // migration of a pre-014 `tb-` root leaf to a minted `tm-`.
       const leafRenames = new Map<string, string>();
       const appState: AppState = this.sanitizeLayoutData(rawState, leafRenames, true);
+      regroupRecoveredTabs(appState, localStorage, generateId);
       // Move the persisted scrollback to follow the renamed leaves, BEFORE any
       // tab, pane or reattach exists. `terminal_history` is keyed by the leaf,
       // so a pane whose leaf moved would otherwise come back blank — silently,
@@ -471,7 +473,8 @@ class StateManagerClass {
         try {
           const liveIds = (await window.electronAPI?.listWindowSessionIds?.()) ?? [];
           if (generation !== this.loadGeneration) return false;
-          sweepOrphanSessions(localStorage, liveIds);
+          // Its terminals may still be running: keep the tabs they were in.
+          sweepOrphanSessions(localStorage, liveIds, raw => archiveSession(localStorage, raw));
         } catch (e) {
           console.warn('StateManager: orphan session sweep skipped:', e);
         }

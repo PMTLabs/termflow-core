@@ -1037,6 +1037,7 @@ pub fn run() {
         network_commands::start_servers,
         commands::diag_log,
         commands::confirm_close_app,
+        commands::close_quits_app,
         commands::get_window_session_id,
         commands::list_window_session_ids,
         commands::register_page,

@@ -112,6 +112,8 @@ pub(super) struct HostSpec {
     /// Never acknowledges a disarm or a shutdown: the frames are received and
     /// ignored, as by a host that is wedged when the app quits.
     pub no_release_ack: bool,
+    /// Refuses the shutdown alone, as a host that was started with another token does.
+    pub refuses_shutdown: bool,
     /// The host advertises `CAP_MCP_HOLD` (see [`record_with_mcp_hold`]) and answers
     /// the three MCP-hold frames. `false` is a host WITHOUT the bit: it decodes
     /// none of them, so like a shipped host it drops the connection on one.
@@ -198,6 +200,7 @@ impl Default for HostSpec {
             arm_delay: Duration::ZERO,
             close_lag: Duration::ZERO,
             no_release_ack: false,
+            refuses_shutdown: false,
             mcp_hold: false,
             mcp_hold_reply: McpHoldReply::Accept,
             gate_disarm_ack: None,
@@ -550,6 +553,7 @@ async fn serve(
         };
         let reply = match frame {
             Frame::Ctrl(Control::Disarm { .. } | Control::Shutdown { .. }) if spec.no_release_ack => None,
+            Frame::Ctrl(Control::Shutdown { .. }) if spec.refuses_shutdown => None,
             Frame::Ctrl(Control::Disarm { req }) if disarm_gate.is_some() => {
                 // Applied above; only the ack waits for the test, on the event writer.
                 let _ = queue.send((Frame::Resp(Response::DisarmAck { req }), disarm_gate.clone()));

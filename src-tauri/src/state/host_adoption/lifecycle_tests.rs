@@ -143,6 +143,23 @@ async fn exit_disarms_shuts_down_and_closes_every_host() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn exit_closes_every_terminal_of_a_host_that_refuses_the_shutdown() {
+    let refusing = HostSpec { refuses_shutdown: true, ..holding(&[("k1", 11), ("k2", 12)]) };
+    let (world, port) = adopted(&[("h1", refusing)]).await;
+    let from = marks(&world, &["h1"])[0];
+
+    let report = exit_hosts(&port).await;
+    tokio::time::sleep(SEC).await;
+
+    assert_eq!(since(&world, "h1", from), ["Disarm", "Shutdown", "Shutdown", "List", "Close", "Close", "Disarm", "Eof"]);
+    let mut closed = world.sessions("h1", "Close");
+    closed.retain(|key| key.starts_with('k'));
+    closed.sort();
+    assert_eq!(closed, ["k1", "k2"]);
+    assert!(report.problems().next().is_none(), "nothing is left running: {:?}", report.hosts);
+}
+
+#[tokio::test(start_paused = true)]
 async fn exit_attempts_unreachable_compatible_host_within_3s_and_logs_by_name() {
     let (world, port) = adopted(&[]).await;
     // A compatible host that is known to exist but takes a minute to accept.

@@ -89,7 +89,10 @@ fn every_host_listing_has_a_scope() {
         ("state/host_adoption/reconnect.rs", "list_with_retries"), // routed: listing host
         ("state/host_adoption/sweep.rs", "sweep"), // merged: every connected host
     ]);
-    census(".list_sessions_within(", &[("pty_host_client.rs", "list_sessions")]);
+    census(".list_sessions_within(", &[
+        ("pty_host_client.rs", "list_sessions"),
+        ("pty_host_client/end_sessions.rs", "end_every_session"), // one host, under exit's closed admission
+    ]);
     census(".list_sessions_numbered_within(", &[
         ("pty_host_client.rs", "list_sessions_within"), // observation-only Vec adapter
         ("pty_host_client.rs", "list_sessions_numbered"), // default deadline adapter

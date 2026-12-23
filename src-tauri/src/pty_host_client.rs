@@ -27,6 +27,7 @@ mod endpoints;
 mod discovery;
 mod exe_origin;
 mod host_token;
+mod end_sessions;
 mod unarmed_hold;
 pub use host_token::resolve_token_for;
 pub use unarmed_hold::connection_holds_unarmed;

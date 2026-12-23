@@ -111,3 +111,42 @@ async fn a_real_empty_host_exits_after_the_ticker_retires_it() {
     assert_eq!(disconnects.load(Ordering::SeqCst), 0, "closing on purpose is not a drop that would reconnect");
     assert!(port.table().keys().unfinished_on(channel) == 0);
 }
+
+/// A quit must not leave shells behind on a host that knows another token: it refuses the
+/// shutdown, and only a real one shows that both the shell and the host are gone.
+#[tokio::test]
+async fn a_real_host_that_refuses_the_shutdown_still_ends_with_its_shells() {
+    let Some(mut host) = start_host() else { return };
+    let exits = Arc::new(AtomicUsize::new(0));
+    let deps = PtyHostDeps {
+        lifecycle_token: "not-its-token".into(),
+        output_tx: tokio::sync::broadcast::channel(16).0,
+        output_produced: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        on_exit: {
+            let exits = exits.clone();
+            Arc::new(move |_, _, _| {
+                exits.fetch_add(1, Ordering::SeqCst);
+            })
+        },
+        on_gap: Arc::new(|_| {}),
+        resolve_process: Arc::new(|_| None),
+        on_disconnect: Arc::new(|| {}),
+        stream_offsets: Arc::new(dashmap::DashMap::new()),
+    };
+    let client = real_process::connect_only(&host.endpoint, host.child.id(), deps)
+        .await.expect("connect-only to the test host");
+    client.set_shutdown_control(true);
+    let spec = crate::pty_manager::build_spawn_spec("tm-a", None, None, "default", None, None, 80, 24, false);
+    let tab_id = "tm-a";
+    let pid = client.spawn_session(tab_id, &spec).await.expect("a shell starts");
+    assert!(crate::pty_manager::native_process_birth(pid).is_some(), "precondition: the shell runs");
+
+    assert!(client.disarm().await);
+    assert!(!client.shutdown().await, "precondition: it refuses this token");
+    assert!(client.end_every_session().await);
+    assert!(crate::pty_manager::native_process_birth(pid).is_none(), "the shell is gone");
+    client.close_transport().await;
+
+    assert!(wait_for_exit(&mut host, Duration::from_secs(10)).await, "and the host has nothing to hold");
+    assert_eq!(exits.load(Ordering::SeqCst), 0);
+}

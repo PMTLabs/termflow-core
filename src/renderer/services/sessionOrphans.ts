@@ -36,6 +36,8 @@ export interface SweepResult {
 export function sweepOrphanSessions(
   storage: MutableKeyValueStore,
   liveIds: readonly string[],
+  /** Called with each session just before it is deleted. */
+  beforeRemove?: (rawSession: string | null) => void,
 ): SweepResult {
   if (!liveIds || liveIds.length === 0) {
     return { removed: [], kept: [], skipped: true };
@@ -58,6 +60,7 @@ export function sweepOrphanSessions(
       kept.push(key);
       continue;
     }
+    beforeRemove?.(storage.getItem(key));
     storage.removeItem(key);
     removed.push(key);
   }

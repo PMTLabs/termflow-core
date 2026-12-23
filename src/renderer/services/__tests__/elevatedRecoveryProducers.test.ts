@@ -16,7 +16,7 @@ it('the_only_producers_of_elevated_true_are_openAdminTabWithProfile_detach_and_s
     }
   }
   walk(root);
-  expect(producers.sort()).toEqual(['services/adminTabActions.ts', 'services/apiCreatedTab.ts']);
+  expect(producers.sort()).toEqual(['services/adminTabActions.ts', 'services/apiCreatedTab.ts', 'services/recoveredTabs.ts']);
   const recovery = fs.readFileSync(path.join(root, 'services/apiCreatedTab.ts'), 'utf8');
   expect(recovery).toContain('const elevatedRecovery = !!detail.sessionKey && detail.elevated === true;');
   expect(recovery).toContain('if (elevatedRecovery) newTab.elevated = true;');

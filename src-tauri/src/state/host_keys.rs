@@ -238,6 +238,18 @@ impl HostKeys {
         }
     }
 
+    /// Close every session in `keys` on this exact connection and stop taking anything
+    /// from it: the app is quitting, and an Exit it caused itself must not reach the
+    /// windows, which would save their tabs without those terminals.
+    pub(crate) fn close_all_and_disconnect(&self, channel: HostChannel, epoch: u64, keys: &[String]) -> bool {
+        let mut inner = self.lock();
+        if !inner.channels.get(&channel).and_then(|c| c.connection.as_ref())
+            .is_some_and(|c| c.epoch == epoch && c.alive.load(Ordering::Acquire)) { return false; }
+        for key in keys { Self::send(&mut inner, channel, key); }
+        self.disconnect_inner(&mut inner, channel, epoch);
+        true
+    }
+
     fn end(inner: &mut Inner, channel: HostChannel, key: &str, close: CloseState) {
         Self::mark_end(inner, channel, key, close.clone());
         if close == CloseState::Pending { Self::send(inner, channel, key); }
